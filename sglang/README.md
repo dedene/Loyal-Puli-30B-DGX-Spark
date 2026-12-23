@@ -118,6 +118,45 @@ MLP up projection with two warps. Four and eight warps compiled without
 spills. Four warps ran slower at four requests. Eight warps missed exact
 agreement with the reference in the GPU projection checks and ran slower.
 
+### DFlash trials on 23–24 December 2026
+
+These runs used four warps and Z Lab's BF16 assistant. Each row is one
+speed suite at high reasoning. The last column is the median of the server's
+four-request decode intervals, including the anchor. It is not a per-request
+average. Long decode excludes prefill, unlike the concurrency columns.
+
+| Block | Weighted decode | One request | Four combined | Long decode | Tokens per step at four (intervals) |
+|---|---:|---:|---:|---:|---:|
+| 2 | 19.64 | 20.19 | 30.33 | 20.91 | 1.71 (7) |
+| 3 | 22.22 | 23.94 | 27.26 | 23.86 | 2.10 (6) |
+| 4 | 21.69 | 24.45 | 25.06 | 23.29 | 2.57 (4) |
+
+Rates are tokens/s. Longer blocks accepted more guesses but reduced throughput
+at four requests. None beat the two-warp control on weighted decode. All nine
+tool prompts returned weather calls and missed the flight call. Six reached
+the 256-token limit. These are timing prompts, not scored BFCL samples.
+
+### Independent diagnostics
+
+Set `PULI_PROFILE=rotation` to time the six layer-zero rotations together
+before startup. The experimental fused Walsh-Hadamard transform changes the
+order of FP32 additions. The `puli-rotation-*` log compares its BF16 outputs
+and CUDA graph time to the current implementation. It never serves requests.
+
+For a long-context control, set `CHECK_API=1 PULI_SWA_CHECK=1`. Two consecutive
+batches of four distinct Dutch prompts run before timing at low reasoning.
+Each asks for a list of 96 numbers followed by an early order ID and a recent
+pickup location. Check all eight records in `puli-window-*` for >4,096 input
+tokens, at least 256 generated tokens, a normal stop, both fields and the
+complete list. Compare token hashes with the same target without drafting.
+For speculative runs check proposed vs correct drafts, verification counts
+and server logs for cache errors. Generated IDs are hashed, not stored.
+This tests recall and exercises cache reuse. It cannot prove numerical
+equivalence. Incomplete diagnostics do not block speed measurements and
+must be investigated separately before choosing a variant.
+
+### Projection measurements
+
 With 16 rows, the original Tensor Core experiment measured 208 µs for the
 MLP up projection, 272 µs for down and 3,653 µs for the head. The tiled
 two-warp kernel took 1,115, 983 and 13,647 µs respectively. Relative L2
