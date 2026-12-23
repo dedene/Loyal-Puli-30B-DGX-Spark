@@ -45,15 +45,15 @@ and [usage policy](https://huggingface.co/LoyalAI/Loyal-Puli-30B/blob/main/USAGE
 
 ## Packed API on 23 December 2026
 
-The packed path needs the original files and the BF16 export. It does not need
-the assistant. It checks all packed files before loading. The startup log should
+The non-speculative packed path needs the original files and the BF16 export.
+It checks all packed files before loading. The startup log should
 confirm 312 ternary projections in 52 layers and the four-bit output head.
 Model loading used about 60 GiB before the cache and CUDA graphs on this Spark.
 
 The adapter groups five output rows per byte for query, attention gate and output,
 and the three MLP projections. For one to four inputs the GPU reads each group
 once and updates separate accumulators for each request. The output projection
-also shares four-bit weights across requests. Larger groups use the BF16 export.
+also shares four-bit weights across requests. Longer prompts use the BF16 export.
 Key and value projections, attention and normalization stay in SGLang. The
 standalone CLI uses a different prefill path. Whole responses can differ.
 
@@ -75,6 +75,41 @@ fresh nonce. The new configuration also disables speculation.
 The packed API passed the arithmetic, streaming and exact order ID checks.
 Its low-reasoning Dutch explanation of buoyancy contained incorrect units
 and a contradiction. Use the separate quality benchmark for conclusions.
+
+## Packed verification experiments
+
+The speed trials keep four slots, high reasoning, temperature zero and BF16 KV.
+Set `PULI_DECODE=packed PARALLEL=4 PULI_WARPS=4` with these settings.
+
+| Trial | SPEC | DRAFT_TOKENS | PULI_DRAFT_FP8 |
+|---|---|---:|---:|
+| Four-warp control | none | unused | 0 |
+| Three guesses | dflash | 4 | 0 |
+| One guess | dflash | 2 | 0 |
+| Two guesses | dflash | 3 | 0 |
+| Three guesses with online FP8 draft weights | dflash | 4 | 1 |
+
+The old packed control uses two warps. With four inputs, the SM121 compiler
+reported 44 bytes of spill stores and 44 bytes of spill loads for the first
+MLP up projection with two warps. Four and eight warps compiled without
+spills. Actual throughput needs a GPU measurement.
+
+DFlash counts the anchor in each block. During target verification the adapter
+handles up to 16 positions in one grid, with groups of at most four positions
+per program. Graph capture logs the verification sizes. Before startup the
+trials compare all six layer-zero projections and the output head with
+independent packed single-token calls for each required block shape. Any
+mismatch stops the server. FP8 applies only to the draft model and the worker
+reports its loaded FP8 parameter count.
+
+`PULI_PROFILE=metrics` retains graph sizes and decode counters in the mounted
+kernel cache. `PULI_PROFILE=1` also runs two isolated tests before loading the
+server. Check the resulting `puli-profile-*` file for the warp sweep, wider
+tiles and paired nibbles in the head. The experimental Tensor Core kernels in
+`kernels/verify_dot.py` round weight tiles to BF16 and report deviations from
+both single-token and expanded BF16 references. They are never used to serve
+requests. Compare the speed results at one and four streams, accepted length
+and tool-call behavior before selecting a setting for a new smoke run.
 
 ## Earlier BF16 trials on 23 December 2026
 

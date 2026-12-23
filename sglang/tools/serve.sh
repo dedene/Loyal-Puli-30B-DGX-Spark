@@ -6,12 +6,30 @@ model=/weights/4050012f-bf16
 srt=/sgl-workspace/sglang/python/sglang/srt
 case ${PULI_DECODE:-bf16} in
     packed)
-        [[ $SPEC == none && $PARALLEL == 4 ]] || { echo "Packed decode requires SPEC=none PARALLEL=4" >&2; exit 2; }
+        if [[ $PARALLEL != 4 || ( $SPEC != none && ( $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[234]$ ) ) ]]; then
+            echo "Packed decode needs 4 slots and either SPEC=none or dflash with 2, 3 or 4 positions" >&2
+            exit 2
+        fi
         (
             cd /packed
             echo '653cf2ffb831cb5c1bd9e1bedd394858b1ea7921a18c129bcb04260bf06a5f16  SHA256SUMS' | sha256sum -c -
             sha256sum --quiet -c SHA256SUMS
         )
+        if [[ $SPEC == dflash || ${PULI_WARPS:-2} != 2 || ${PULI_PROFILE:-0} == 1 ]]; then
+            block=1
+            if [[ $SPEC == dflash ]]; then block=$DRAFT_TOKENS; fi
+            if [[ ${PULI_PROFILE:-0} == 1 ]]; then
+                log=$(mktemp /root/.cache/puli-profile-XXXXXXXX)
+                echo "Saving preflight timings in $log"
+                PYTHONPATH=/packed:/kernels python3 -u /kernels/check_batch.py --profile | tee "$log"
+                # This candidate rounds to BF16 tiles. Measure it in a separate
+                # process only. It must never affect the target or its checks.
+                if ! PYTHONPATH=/packed:/kernels python3 -u /kernels/verify_dot.py 2>&1 | tee -a "$log"; then
+                    echo "Experimental dot profile failed" | tee -a "$log" >&2
+                fi
+            fi
+            PYTHONPATH=/packed:/kernels python3 -u /kernels/check_batch.py --verify-block "$block" --warps "${PULI_WARPS:-2}"
+        fi
         python3 /tools/patch_packed.py "$srt/models/muse_glimmer.py"
         ;;
     bf16) ;;
@@ -44,4 +62,16 @@ case $SPEC in
     none) ;;
     *) echo "SPEC must be dflash, meta or none" >&2; exit 2 ;;
 esac
+if [[ ${PULI_DRAFT_FP8:-0} == 1 ]]; then
+    [[ ${PULI_DECODE:-bf16} == packed && $SPEC == dflash ]] || { echo "FP8 experiment needs packed + Z Lab" >&2; exit 2; }
+    python3 /tools/check_draft_dtype.py "$srt/speculative/dflash_worker_v2.py"
+    args+=(--speculative-draft-model-quantization fp8)
+fi
+if [[ ${PULI_PROFILE:-0} != 0 ]]; then
+    stats=$(mktemp "/root/.cache/puli-${SPEC}-${DRAFT_TOKENS}-XXXXXXXX")
+    echo "Saving decode statistics in $stats"
+    # Compose replaces this container at the next setting. Retain only
+    # server counters and graph sizes, excluding prompts and completions.
+    exec > >(tee >(grep --line-buffered -E 'Decode batch, #running-req:|^Puli packed target verification:|^Puli FP8 draft:' > "$stats")) 2>&1
+fi
 exec python3 -m sglang.launch_server "${args[@]}"

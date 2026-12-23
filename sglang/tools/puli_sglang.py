@@ -1,6 +1,8 @@
 """Five-row Puli decode for the pinned SGLang target on one Spark."""
 import math
-from functools import lru_cache
+import os
+from contextvars import ContextVar
+from functools import lru_cache, wraps
 from pathlib import Path
 
 import torch
@@ -10,6 +12,42 @@ import trit_gemv
 from batch import project
 
 ROOT = Path("/packed")
+WARPS = int(os.environ.get("PULI_WARPS", "2"))
+VERIFY_ROWS = ContextVar("puli_verify_rows", default=0)
+
+
+def enable_verify(target):
+    """Keep long prompt batches on BF16 even when their size matches a graph."""
+    if os.environ.get("SPEC") != "dflash":
+        return
+    block = int(os.environ["DRAFT_TOKENS"])
+    original = target.forward
+    seen = set()
+
+    @wraps(original)
+    def forward(input_ids, positions, forward_batch, *args, **kwargs):
+        verifying = forward_batch.forward_mode.is_target_verify()
+        rows = positions.numel() if verifying else 0
+        if verifying:
+            if rows not in (block, 2 * block, 3 * block, 4 * block):
+                raise ValueError(f"Unexpected DFlash target shape: {rows} rows")
+            if rows not in seen:
+                print(f"Puli packed target verification: {rows} rows", flush=True)
+                seen.add(rows)
+        token = VERIFY_ROWS.set(rows)
+        try:
+            return original(input_ids, positions, forward_batch, *args, **kwargs)
+        finally:
+            VERIFY_ROWS.reset(token)
+
+    target.forward = forward
+
+
+def use_packed(count):
+    rows = VERIFY_ROWS.get()
+    if rows and count != rows:
+        raise ValueError(f"Expected {rows} verification rows, received {count}")
+    return bool(rows) or 1 <= count <= 4
 
 
 @lru_cache(maxsize=1)
@@ -38,7 +76,7 @@ def packed(tensors, name):
         z = rot(x * d).bfloat16()
         if z.size(0) == 1:
             return trit_gemv.linear(z, grouped, s, g, r)
-        return project(z, grouped, s, g, r)
+        return project(z, grouped, s, g, r, warps=WARPS)
 
     return apply, n
 
@@ -51,7 +89,7 @@ def replace(module, tensors, *names, kv=0):
         raise ValueError(f"Unexpected SGLang projection for {names}")
 
     def forward(x):
-        if not 1 <= x.size(0) <= 4:
+        if not use_packed(x.size(0)):
             return original(x)
         pieces = [fn(x) for fn, _ in projections]
         if kv:
@@ -77,11 +115,11 @@ def attach(model):
         replace(a.o_proj, tensors, "self_attn.o_proj")
         replace(block.mlp.gate_up_proj, tensors, "mlp.gate_proj", "mlp.up_proj")
         replace(block.mlp.down_proj, tensors, "mlp.down_proj")
-    print("Puli packed decode ready: 52 layers, 312 ternary projections", flush=True)
+    print(f"Puli packed decode ready: 52 layers, 312 ternary projections, up to {WARPS} warps", flush=True)
 
 
 def attach_head(target):
-    """Use Loyal's four-bit output projection for up to four independent logits."""
+    """Use Loyal's four-bit output projection for decode and target verification."""
     from batch import head
 
     weights = load_file(ROOT / "head.st", device="cuda")
@@ -92,7 +130,7 @@ def attach_head(target):
 
     def compute(hidden_states, lm_head, embedding_bias=None, *, out=None):
         count = hidden_states.shape[0]
-        if not 1 <= count <= 4 or embedding_bias is not None or lm_head is not target.lm_head:
+        if embedding_bias is not None or lm_head is not target.lm_head or not use_packed(count):
             return original(hidden_states, lm_head, embedding_bias, out=out)
         x = rot(hidden_states.bfloat16() * d).bfloat16()
         result = head(x, q, s)
@@ -104,4 +142,5 @@ def attach_head(target):
         return result
 
     target.logits_processor._compute_lm_head = compute
+    enable_verify(target)
     print("Puli packed output ready: 4-bit LM head", flush=True)
