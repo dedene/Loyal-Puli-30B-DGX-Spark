@@ -120,8 +120,8 @@ agreement with the reference in the GPU projection checks and ran slower.
 
 ### DFlash trials on 23–24 December 2026
 
-These runs used four warps and Z Lab's BF16 assistant. Each row is one
-speed suite at high reasoning. The last column is the median of the server's
+These runs used four warps and Z Lab's assistant, BF16 unless marked FP8.
+Each row is one speed suite at high reasoning. The last column is the median of the server's
 four-request decode intervals, including the anchor. It is not a per-request
 average. Long decode excludes prefill, unlike the concurrency columns.
 
@@ -130,11 +130,14 @@ average. Long decode excludes prefill, unlike the concurrency columns.
 | 2 | 19.64 | 20.19 | 30.33 | 20.91 | 1.71 (7) |
 | 3 | 22.22 | 23.94 | 27.26 | 23.86 | 2.10 (6) |
 | 4 | 21.69 | 24.45 | 25.06 | 23.29 | 2.57 (4) |
+| 4, FP8 draft | 23.78 | 23.60 | 24.37 | 26.80 | 2.28 (5) |
 
 Rates are tokens/s. Longer blocks accepted more guesses but reduced throughput
-at four requests. None beat the two-warp control on weighted decode. All nine
-tool prompts returned weather calls and missed the flight call. Six reached
-the 256-token limit. These are timing prompts, not scored BFCL samples.
+at four requests with a BF16 draft. None beat the two-warp control on weighted
+decode. The FP8 run loaded 2,555,904,000 FP8 draft weights and SGLang disabled
+fused draft KV materialization. All twelve tool prompts returned weather
+calls and missed the flight call. Eight reached the 256-token limit. These
+are timing prompts, not scored BFCL samples.
 
 ### Independent diagnostics
 
