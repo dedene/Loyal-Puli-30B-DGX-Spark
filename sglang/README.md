@@ -89,10 +89,40 @@ Set `PULI_DECODE=packed PARALLEL=4 PULI_WARPS=4` with these settings.
 | Two guesses | dflash | 3 | 0 |
 | Three guesses with online FP8 draft weights | dflash | 4 | 1 |
 
+The additional two-warp control uses `PULI_WARPS=2 SPEC=dflash DRAFT_TOKENS=4`.
+With `PULI_PROFILE=replay` the container also runs a separate experiment
+before the control. Look for `puli-replay-*` in the mounted kernel cache.
+The experiment compares single BF16 tiles and tiles with a second BF16
+product for the remaining weight error. It checks the layer-zero projections
+against the original single-token kernels, then replays 1,024 fixed next-token
+predictions through all 52 CLI layers at each block size (4 and 16).
+The reference uses the two-warp packed kernels with the same block size.
+Positive delta NLL means worse predictions. KL, top-token flips and the
+largest reference logit gap at a flip help distinguish near ties. Neither
+candidate serves API requests. A failed or incomplete replay gives no
+quality clearance even if the speed control succeeds.
+
+### Measurements on 23 December 2026
+
+These are separate high-reasoning runs without a drafter. Concurrency rates
+include prefill. The weighted decode rate excludes it.
+
+| Warps for ternary projections of 3–4 rows | Weighted decode | One request | Four requests combined |
+|---|---:|---:|---:|
+| 2 | 24.51 tok/s | 24.10 tok/s | 53.05 tok/s |
+| 4 | 24.46 tok/s | 23.98 tok/s | 50.33 tok/s |
+
 The old packed control uses two warps. With four inputs, the SM121 compiler
 reported 44 bytes of spill stores and 44 bytes of spill loads for the first
 MLP up projection with two warps. Four and eight warps compiled without
-spills. Actual throughput needs a GPU measurement.
+spills. Four warps ran slower at four requests. Eight warps missed exact
+agreement with the reference in the GPU projection checks and ran slower.
+
+With 16 rows, the original Tensor Core experiment measured 208 µs for the
+MLP up projection, 272 µs for down and 3,653 µs for the head. The tiled
+two-warp kernel took 1,115, 983 and 13,647 µs respectively. Relative L2
+error against the packed reference was about 0.0026 for the Tensor Core
+experiment. Those isolated timings do not predict end-to-end throughput.
 
 DFlash counts the anchor in each block. During target verification the adapter
 handles up to 16 positions in one grid, with groups of at most four positions

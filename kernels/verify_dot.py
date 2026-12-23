@@ -25,7 +25,18 @@ _DOT_CONFIGS = [
 ]
 
 
-@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K"])
+@triton.jit
+def _dot(x, w, acc, RESIDUAL: tl.constexpr):
+    # x is already BF16. Only the reconstructed FP32 weights need splitting.
+    hi = w.to(tl.bfloat16)
+    acc = tl.dot(x, tl.trans(hi), acc)
+    if RESIDUAL:
+        lo = (w - hi.to(tl.float32)).to(tl.bfloat16)
+        acc = tl.dot(x, tl.trans(lo), acc)
+    return acc
+
+
+@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL"])
 @triton.jit
 def _project_dot_kernel(
     x_ptr,
@@ -37,6 +48,7 @@ def _project_dot_kernel(
     M,
     N: tl.constexpr,
     K: tl.constexpr,
+    RESIDUAL: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
@@ -76,10 +88,8 @@ def _project_dot_kernel(
         ).to(tl.int32)
         val = (byte * mul[:, None]) >> 16
         z = val - 3 * ((val * 171) >> 9) - 1
-        w = (z.to(tl.float32) * _scale(s_ptr, g_ptr, r_ptr, row_i64[:, None], col[None, :], K)).to(
-            tl.bfloat16
-        )
-        acc = tl.dot(x_tile, tl.trans(w), acc)
+        w = z.to(tl.float32) * _scale(s_ptr, g_ptr, r_ptr, row_i64[:, None], col[None, :], K)
+        acc = _dot(x_tile, w, acc, RESIDUAL)
 
     tl.store(
         y_ptr + m_i64[:, None] * N + row.to(tl.int64)[None, :],
@@ -88,7 +98,7 @@ def _project_dot_kernel(
     )
 
 
-def project(x: torch.Tensor, q: torch.Tensor, s: torch.Tensor, g: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
+def project(x, q, s, g, r, *, residual=False):
     """Ternary tl.dot projection for 4..16 post-rotation BF16 tokens."""
     n, k = s.shape[0], x.shape[-1]
     m = x.numel() // k
@@ -97,11 +107,11 @@ def project(x: torch.Tensor, q: torch.Tensor, s: torch.Tensor, g: torch.Tensor, 
     x_2d = x.contiguous().reshape(m, k)
     y = x.new_empty((*x.shape[:-1], n))
     grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]),)
-    _project_dot_kernel[grid](x_2d, q, s, g, r, y.reshape(m, n), m, n, k)
+    _project_dot_kernel[grid](x_2d, q, s, g, r, y.reshape(m, n), m, n, k, residual)
     return y
 
 
-@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K"])
+@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL"])
 @triton.jit
 def _head_dot_kernel(
     x_ptr,
@@ -111,6 +121,7 @@ def _head_dot_kernel(
     M,
     N: tl.constexpr,
     K: tl.constexpr,
+    RESIDUAL: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
@@ -149,10 +160,10 @@ def _head_dot_kernel(
             eviction_policy="evict_first",
         ).to(tl.float32)
 
-        w_lo = (((byte & 15).to(tl.float32) - 7.5) * sc).to(tl.bfloat16)
-        w_hi = ((((byte >> 4) & 15).to(tl.float32) - 7.5) * sc).to(tl.bfloat16)
-        acc = tl.dot(x_lo, tl.trans(w_lo), acc)
-        acc = tl.dot(x_hi, tl.trans(w_hi), acc)
+        w_lo = ((byte & 15).to(tl.float32) - 7.5) * sc
+        w_hi = (((byte >> 4) & 15).to(tl.float32) - 7.5) * sc
+        acc = _dot(x_lo, w_lo, acc, RESIDUAL)
+        acc = _dot(x_hi, w_hi, acc, RESIDUAL)
 
     tl.store(
         y_ptr + m_i64[:, None] * N + row.to(tl.int64)[None, :],
@@ -161,7 +172,7 @@ def _head_dot_kernel(
     )
 
 
-def head(x: torch.Tensor, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def head(x, q, scale, *, residual=False):
     """Four-bit tl.dot output projection for 4..16 post-rotation BF16 tokens."""
     n, k = scale.shape[0], x.shape[-1]
     m = x.numel() // k
@@ -176,7 +187,7 @@ def head(x: torch.Tensor, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     x_2d = x.contiguous().reshape(m, k)
     y = x.new_empty((*x.shape[:-1], n))
     grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]),)
-    _head_dot_kernel[grid](x_2d, q, scale, y.reshape(m, n), m, n, k)
+    _head_dot_kernel[grid](x_2d, q, scale, y.reshape(m, n), m, n, k, residual)
     return y
 
 

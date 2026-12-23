@@ -1,0 +1,143 @@
+"""Offline numerical checks for two Tensor Core candidates. No server changes."""
+from functools import partial
+
+import torch
+
+import batch
+import chat
+import packed_ops
+import verify_dot
+from runner import PackedMatrix
+from streaming import Stream
+from verify import median_us
+
+
+class ReplayMatrix(PackedMatrix):
+    mode = "packed"
+
+    def __init__(self, tensors, key):
+        super().__init__(tensors, key)
+        self.output = key == "lm_head.weight"
+
+    def project(self, z):
+        params = (z, self.q, self.s)
+        if not self.output:
+            params += (self.g, self.r)
+        if self.mode == "packed":
+            return (batch.head if self.output else batch.project)(*params)
+        dot = verify_dot.head if self.output else verify_dot.project
+        return dot(*params, residual=self.mode == "residual")
+
+    def forward(self, x):
+        if self.g is None and not self.output:
+            return super().forward(x)
+        return self.project(chat.rot(x * self.d).bfloat16())
+
+
+def layer_checks():
+    layer = chat.layer(0, chat.load_file(chat.here / "scales.st"), "cuda")
+    head = chat.load_file(chat.here / "head.st", device="cuda")
+    for name in ("mlp.up_proj", "mlp.down_proj", "self_attn.q_proj",
+                 "self_attn.o_proj", "self_attn.gate_proj", "mlp.gate_proj", "lm_head"):
+        tensors = head if name == "lm_head" else layer
+        key = name + ".weight"
+        original = chat.Matrix(tensors, key)
+        matrix = ReplayMatrix(tensors, key)
+        x = torch.randn((16, matrix.d.numel()), device="cuda", dtype=torch.bfloat16)
+        reference = torch.stack([packed_ops.linear(row, original.q, original.s, original.g, original.r)
+                                 for row in x])
+        for mode in ("packed", "dot", "residual"):
+            matrix.mode = mode
+            full = matrix.project(x)
+            for rows in (4, 8, 12, 16):
+                fn = partial(matrix.project, x[:rows])
+                actual = fn()
+                if mode == "packed":
+                    torch.testing.assert_close(actual, reference[:rows], rtol=0, atol=0)
+                if not torch.isfinite(actual).all():
+                    raise ValueError(f"Nonfinite {name} {mode} {rows}")
+                print(name, mode, rows, median_us(fn), "us", "same_prefix",
+                      torch.equal(full[:rows], actual), verify_dot._metrics(actual, reference[:rows]))
+
+
+def sequences(tokenizer):
+    templates = (
+        "Op dag {i} verwerkt het team de aanvragen van klanten in Gent. "
+        "Een medewerker controleert het adres en stuurt een ontvangstbevestiging. ",
+        "def transform_{i}(items):\n    return sorted(item for item in items if item > {i})\n",
+        'Controleer bestelling 00428 en pakket {i}.\n'
+        '{"name":"lookup_order","arguments":{"order_id":"00428","package":{i}}}\n',
+        "Calculate the total for {i} boxes with 17 pieces each, then subtract 8. "
+        "Compute the remainder after division by 11.\n",
+    )
+    for template in templates:
+        text = "".join(template.replace("{i}", str(i)) for i in range(32))
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        if len(ids) < 257:
+            raise ValueError("Short replay sequence")
+        yield torch.tensor([ids[:257]], device="cuda")
+
+
+def replay(model, head, ids, rows, mode):
+    ReplayMatrix.mode = mode
+    stream = Stream(model, head, ids.size(1))
+    # Stream returns only the final position. Reconstruct the last residual
+    # from both operands and check the returned position before scoring all.
+    last = model.layers[-1]
+    parts = []
+    before = last.pre_feedforward_layernorm.register_forward_pre_hook(
+        lambda module, inputs: parts.append(inputs[0]))
+    after = last.post_feedforward_layernorm.register_forward_hook(
+        lambda module, inputs, out: parts.append(out))
+    try:
+        logits = []
+        for chunk in ids[:, :-1].split(rows, dim=1):
+            parts.clear()
+            final = stream._step(chunk)
+            residual, update = parts
+            hidden = model.norm(residual + update)
+            torch.testing.assert_close(hidden[:, -1:], final, atol=0, rtol=0)
+            logits.append(head(hidden).squeeze(0))
+        return torch.cat(logits)
+    finally:
+        before.remove()
+        after.remove()
+
+
+def metrics(ref, candidate, labels):
+    a = ref.float().log_softmax(-1)
+    b = candidate.float().log_softmax(-1)
+    chosen = candidate.argmax(-1)
+    delta = (a - b).gather(1, labels[:, None]).flatten()
+    kl = (a.exp() * (a - b)).sum(-1)
+    gap = a.amax(-1) - a.gather(1, chosen[:, None]).flatten()
+    flips = ref.argmax(-1) != chosen
+    result = torch.stack((delta, kl, gap, flips.float()))
+    if not torch.isfinite(result).all():
+        raise ValueError("Nonfinite replay metrics")
+    return result.cpu()
+
+
+@torch.inference_mode()
+def main():
+    torch.manual_seed(234)
+    layer_checks()
+    chat.Matrix = ReplayMatrix
+    model, head = chat.load()
+    tokenizer = chat.AutoTokenizer.from_pretrained(chat.here, local_files_only=True)
+    for rows in (4, 16):
+        results = {"dot": [], "residual": []}
+        for ids in sequences(tokenizer):
+            ref = replay(model, head, ids, rows, "packed")
+            for mode in results:
+                candidate = replay(model, head, ids, rows, mode)
+                results[mode].append(metrics(ref, candidate, ids[0, 1:]))
+        for mode, samples in results.items():
+            delta, kl, gap, flips = torch.cat(samples, dim=1)
+            print(f"replay {mode} rows={rows} positions={delta.numel()} "
+                  f"delta_nll={delta.mean():.7g} mean_kl={kl.mean():.7g} "
+                  f"max_gap={gap.max():.7g} flips={int(flips.sum())}")
+
+
+if __name__ == "__main__":
+    main()

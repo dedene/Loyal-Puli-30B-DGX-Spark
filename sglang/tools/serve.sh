@@ -15,6 +15,15 @@ case ${PULI_DECODE:-bf16} in
             echo '653cf2ffb831cb5c1bd9e1bedd394858b1ea7921a18c129bcb04260bf06a5f16  SHA256SUMS' | sha256sum -c -
             sha256sum --quiet -c SHA256SUMS
         )
+        if [[ ${PULI_PROFILE:-0} == replay ]]; then
+            log=$(mktemp /root/.cache/puli-replay-XXXXXXXX)
+            echo "Saving offline projection and model checks in $log"
+            # Neither experimental path serves requests. Report any replay
+            # failure separately from the required checks on the control.
+            if ! PYTHONPATH=/packed:/kernels python3 -u /kernels/replay_dot.py 2>&1 | tee "$log"; then
+                echo "Offline replay failed" | tee -a "$log" >&2
+            fi
+        fi
         if [[ $SPEC == dflash || ${PULI_WARPS:-2} != 2 || ${PULI_PROFILE:-0} == 1 ]]; then
             block=1
             if [[ $SPEC == dflash ]]; then block=$DRAFT_TOKENS; fi
@@ -75,6 +84,8 @@ if [[ ${PULI_PROFILE:-0} != 0 ]]; then
     echo "Saving decode statistics in $stats"
     # Compose replaces this container at the next setting. Retain only
     # server counters and graph sizes, excluding prompts and completions.
-    exec > >(tee >(grep --line-buffered -E 'Decode batch, #running-req:|^Puli packed target verification:|^Puli FP8 draft:' > "$stats")) 2>&1
+    # Graph capture's progress bar can precede a size marker on the same line.
+    counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights'
+    exec > >(tee >(grep --line-buffered -oE "$counters" > "$stats")) 2>&1
 fi
 exec python3 -m sglang.launch_server "${args[@]}"
