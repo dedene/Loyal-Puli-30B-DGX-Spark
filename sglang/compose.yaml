@@ -1,0 +1,49 @@
+# Use after ../tools/download.sh. Publish only to Spark loopback for spark-bench-kit.
+name: loyal-puli-bench
+x-image: &image lmsysorg/sglang@sha256:b3bf08e765265b5e5e49a33d1f04e3d335a04dc5b46076f66043c7ab0383e587
+services:
+  unpack:
+    image: *image
+    network_mode: none
+    gpus: all
+    entrypoint: ["bash", "/tools/unpack.sh"]
+    healthcheck: {disable: true}
+    volumes:
+      - ./tools:/tools:ro
+      - ${MODEL_DIR:-~/.cache/loyal-puli-30b}:/packed:ro
+      - ${BF16_DIR:-~/.cache/loyal-puli-bf16}:/weights
+  server:
+    image: *image
+    container_name: loyal-puli-bench
+    depends_on:
+      unpack: {condition: service_completed_successfully}
+    entrypoint: ["bash", "/tools/serve.sh"]
+    gpus: all
+    network_mode: host
+    ipc: host
+    ulimits: {memlock: -1, stack: 67108864}
+    environment:
+      PORT: ${PORT:-8889}
+      CHECK_API: ${CHECK_API:-0}
+      CONTEXT: ${CONTEXT:-131072}
+      PARALLEL: ${PARALLEL:-4}
+      SPEC: ${SPEC:-dflash}
+      DRAFT_TOKENS: ${DRAFT_TOKENS:-4}
+      MEM_FRACTION: ${MEM_FRACTION:-0.74}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      TORCH_CUDA_ARCH_LIST: "12.1a"
+      FLASHINFER_CUDA_ARCH_LIST: "12.1a"
+      CUTE_DSL_ARCH: sm_121a
+    volumes:
+      - ./tools:/tools:ro
+      - ${BF16_DIR:-~/.cache/loyal-puli-bf16}:/weights:ro
+      - ${DRAFT_DIR:-~/.cache/loyal-puli-dflash2}:/assistant:ro
+      - ${KERNEL_CACHE:-~/.cache/loyal-puli-jit}:/root/.cache
+    healthcheck:
+      test: ["CMD", "bash", "/tools/health.sh"]
+      interval: 15s
+      timeout: 5m
+      retries: 5
+      start_period: 15m
+      start_interval: 5s

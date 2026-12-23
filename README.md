@@ -5,7 +5,8 @@ Powered by Loyal Puli 30B by [Loyal](https://loyal.ai).
 This runs [Loyal's packed text checkpoint](https://huggingface.co/LoyalAI/Loyal-Puli-30B)
 directly on the GB10 with PyTorch and Triton. The SGLang container supplies the CUDA
 and Transformers environment. Each invocation loads the model once, works offline and exits.
-There is no HTTP listener, assistant integration or real tool execution.
+The CLI has no HTTP listener or real tool execution. For the local benchmark API
+see [SGLang with BF16 weights and DFlash-2](sglang/README.md).
 
 ## Try it
 
