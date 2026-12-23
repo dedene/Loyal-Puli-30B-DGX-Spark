@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-echo 'Based on Loyal Puli 30B by Loyal (https://loyal.ai), unpacked to BF16'
+echo "Based on Loyal Puli 30B by Loyal (https://loyal.ai), ${PULI_DECODE:-bf16} decode"
 model=/weights/4050012f-bf16
 [[ -f $model/COMPLETE ]] || exit 3
 srt=/sgl-workspace/sglang/python/sglang/srt
+case ${PULI_DECODE:-bf16} in
+    packed)
+        [[ $SPEC == none && $PARALLEL == 4 ]] || { echo "Packed decode requires SPEC=none PARALLEL=4" >&2; exit 2; }
+        (
+            cd /packed
+            echo '653cf2ffb831cb5c1bd9e1bedd394858b1ea7921a18c129bcb04260bf06a5f16  SHA256SUMS' | sha256sum -c -
+            sha256sum --quiet -c SHA256SUMS
+        )
+        python3 /tools/patch_packed.py "$srt/models/muse_glimmer.py"
+        ;;
+    bf16) ;;
+    *) echo "Invalid PULI_DECODE" >&2; exit 2 ;;
+esac
 parser=$srt/function_call/muse_glimmer_detector.py
 if ! grep -q '^def _may_be_string' "$parser"; then
     python3 /tools/patch_muse_parser.py "$parser"

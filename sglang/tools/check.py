@@ -18,6 +18,8 @@ def post(prompt, model="loyal-puli", **kwargs):
     start = time.monotonic()
     with urllib.request.urlopen(req, timeout=180) as reply:
         assert "Loyal Puli 30B by Loyal" in reply.headers["X-Model-Credit"]
+        if os.environ.get("PULI_DECODE") == "packed":
+            assert "packed decode" in reply.headers["X-Model-Credit"]
         if kwargs.get("stream"):
             data = [line.strip() for line in reply if line.startswith(b"data: ")]
             assert data[-1] == b"data: [DONE]"

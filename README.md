@@ -6,7 +6,7 @@ This runs [Loyal's packed text checkpoint](https://huggingface.co/LoyalAI/Loyal-
 directly on the GB10 with PyTorch and Triton. The SGLang container supplies the CUDA
 and Transformers environment. Each invocation loads the model once, works offline and exits.
 The CLI has no HTTP listener or real tool execution. For the local benchmark API
-see [SGLang with BF16 weights and DFlash-2](sglang/README.md).
+see [SGLang with packed decode and BF16 prefill](sglang/README.md).
 
 ## Try it
 
@@ -41,7 +41,7 @@ four-warp kernel. Multi-token prefill still expands one matrix at a time.
 The runner also caches the original BF16 conversion of the INT8 value projections
 and fuses the elementwise steps around PyTorch's RMSNorm mean. It leaves the
 checkpoint, rotation, attention, token selection and repetition repair intact.
-The separate SGLang API uses its own BF16 path.
+The separate SGLang API can use these kernels for small batches with BF16 prefill.
 
 On an idle Spark, run the layer tests, full-model replay or original CLI like this.
 

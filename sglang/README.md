@@ -5,8 +5,8 @@ Based on Loyal Puli 30B by [Loyal](https://loyal.ai), unpacked to BF16.
 This recipe uses Loyal's official unpacker on CUDA, with SGLang's Muse Glimmer
 text decoder and the original Puli tokenizer and template. BF16 is a reconstruction
 of the Puli weights. It cannot recover the base model's original precision.
-The 7 GB packed CLI and this server use different kernels. The server also omits
-the CLI's repetition repair.
+The optimized API reuses the CLI's packed decode kernels. It retains a BF16
+copy for prefill and omits the CLI's repetition repair.
 
 ## Prerequisites
 
@@ -25,7 +25,7 @@ and three guesses. Set `SPEC=none` for plain BF16 decoding.
 From this directory, with no other model in GPU memory:
 
 ```sh
-docker compose up -d --wait
+PULI_DECODE=packed SPEC=none PARALLEL=4 docker compose up -d --wait --force-recreate
 python3 tools/check.py
 docker compose stop
 ```
@@ -33,7 +33,8 @@ docker compose stop
 The OpenAI chat endpoint is `http://127.0.0.1:8889/v1/chat/completions`.
 Use model `loyal-puli`. The chat template defaults to high reasoning strength.
 The benchmark uses temperature zero, four slots and the 131,072-token context.
-DFlash-2 proposes candidate tokens and the BF16 target verifies them.
+For the earlier BF16 baseline, omit both environment overrides for decode
+and speculation. That mode uses the DFlash-2 assistant.
 
 The server binds to loopback. During the benchmark the chain sets port 8888
 and restores the previous server when finished. Requests for `local-ai` are
@@ -42,13 +43,46 @@ The API returns the credit in the X-Model-Credit header, including for streams.
 See the [license](https://huggingface.co/LoyalAI/Loyal-Puli-30B/blob/main/LICENSE-NAL.txt)
 and [usage policy](https://huggingface.co/LoyalAI/Loyal-Puli-30B/blob/main/USAGE_POLICY.md).
 
-## What worked on 23 December 2026
+## Packed API on 23 December 2026
+
+The packed path needs the original files and the BF16 export. It does not need
+the assistant. It checks all packed files before loading. The startup log should
+confirm 312 ternary projections in 52 layers and the four-bit output head.
+Model loading used about 60 GiB before the cache and CUDA graphs on this Spark.
+
+The adapter groups five output rows per byte for query, attention gate and output,
+and the three MLP projections. For one to four inputs the GPU reads each group
+once and updates separate accumulators for each request. The output projection
+also shares four-bit weights across requests. Larger groups use the BF16 export.
+Key and value projections, attention and normalization stay in SGLang. The
+standalone CLI uses a different prefill path. Whole responses can differ.
+
+From the parent directory, `docker compose run --rm -T puli --check-batch`
+checks individual projections against Loyal's packed single-token runner.
+The four tested layer shapes and the output head matched exactly for batch sizes
+one through four. This test alone does not establish end-to-end accuracy.
+
+The same five concurrency prompts from spark-bench-kit were run with high
+reasoning, temperature zero, 512 output tokens each and a warm server. Rates
+include prefill and come from one run at each concurrency. Each prompt gets a
+fresh nonce. The new configuration also disables speculation.
+
+| Concurrent requests | BF16 + Z Lab DFlash-2 | Packed, no drafter |
+|---|---:|---:|
+| 1 | 11.16 tok/s | 24.18 tok/s |
+| 4, aggregate | 34.46 tok/s | 53.22 tok/s |
+
+The packed API passed the arithmetic, streaming and exact order ID checks.
+Its low-reasoning Dutch explanation of buoyancy contained incorrect units
+and a contradiction. Use the separate quality benchmark for conclusions.
+
+## Earlier BF16 trials on 23 December 2026
 
 The benchmark sets `CHECK_API=1` to run the four functional checks before the
 first timed request on a fresh container. These use low reasoning to match the
 CLI trial. One warm request each, including prefill and reasoning:
 
-| Prompt | Packed CUDA | SGLang BF16 + Z Lab DFlash-2 |
+| Prompt | Original packed CLI | SGLang BF16 + Z Lab DFlash-2 |
 |---|---:|---:|
 | Dutch explanation | 167 tokens in 25.83 s | 166 tokens in 16.27 s |
 | Mock order lookup | 79 tokens in 13.27 s | 80 tokens in 6.24 s |

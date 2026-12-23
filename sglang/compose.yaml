@@ -27,6 +27,7 @@ services:
       CHECK_API: ${CHECK_API:-0}
       CONTEXT: ${CONTEXT:-131072}
       PARALLEL: ${PARALLEL:-4}
+      PULI_DECODE: ${PULI_DECODE:-bf16}
       SPEC: ${SPEC:-dflash}
       DRAFT_TOKENS: ${DRAFT_TOKENS:-4}
       MEM_FRACTION: ${MEM_FRACTION:-0.74}
@@ -38,6 +39,8 @@ services:
     volumes:
       - ./tools:/tools:ro
       - ${BF16_DIR:-~/.cache/loyal-puli-bf16}:/weights:ro
+      - ${MODEL_DIR:-~/.cache/loyal-puli-30b}:/packed:ro
+      - ../kernels:/kernels:ro
       - ${DRAFT_DIR:-~/.cache/loyal-puli-dflash2}:/assistant:ro
       - ${KERNEL_CACHE:-~/.cache/loyal-puli-jit}:/root/.cache
     healthcheck:

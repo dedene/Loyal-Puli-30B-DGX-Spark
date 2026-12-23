@@ -1,4 +1,5 @@
 """Add the NAL attribution to normal and streaming responses before the server starts."""
+import os
 from pathlib import Path
 import sys
 
@@ -23,6 +24,8 @@ async def puli_credit(request, call_next):
     return response
 
 '''
+if os.environ.get("PULI_DECODE") == "packed":
+    middleware = middleware.replace("unpacked to BF16", "packed decode with BF16 prefill")
 if source.count(anchor) != 1:
     sys.exit("Unexpected SGLang app definition")
 if middleware not in source:
