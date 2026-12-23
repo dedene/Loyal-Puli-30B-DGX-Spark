@@ -1,0 +1,17 @@
+# One offline process per invocation. No listener or Hermes alias.
+name: loyal-puli-30b
+services:
+  puli:
+    image: ${PULI_IMAGE:-lmsysorg/sglang@sha256:b3bf08e765265b5e5e49a33d1f04e3d335a04dc5b46076f66043c7ab0383e587}
+    gpus: all
+    network_mode: none
+    healthcheck: {disable: true}
+    environment:
+      HF_HUB_OFFLINE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /model
+    volumes:
+      - ${MODEL_DIR:-~/.cache/loyal-puli-30b}:/model:ro
+      - ./tools:/tools:ro
+    working_dir: /model
+    entrypoint: ["bash", "/tools/run.sh"]
