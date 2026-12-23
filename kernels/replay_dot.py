@@ -18,6 +18,8 @@ class ReplayMatrix(PackedMatrix):
     def __init__(self, tensors, key):
         super().__init__(tensors, key)
         self.output = key == "lm_head.weight"
+        self.stock_q = tensors[key + ".q"]
+        self.expanded = None
 
     def project(self, z):
         params = (z, self.q, self.s)
@@ -25,6 +27,16 @@ class ReplayMatrix(PackedMatrix):
             params += (self.g, self.r)
         if self.mode == "packed":
             return (batch.head if self.output else batch.project)(*params)
+        if self.mode == "expanded":
+            # Match the stock CLI's multi-token BF16 expansion, retaining
+            # each weight across chunks in this offline process only.
+            if self.expanded is None:
+                n, k = self.s.size(0), z.size(-1)
+                self.expanded = z.new_empty((n, k))
+                packed_ops._expand[(n * k // 512,)](
+                    self.stock_q, self.s, self.s if self.output else self.g,
+                    self.s if self.output else self.r, self.expanded, k, self.output, 512)
+            return torch.nn.functional.linear(z, self.expanded)
         dot = verify_dot.head if self.output else verify_dot.project
         return dot(*params, residual=self.mode == "residual")
 
@@ -78,6 +90,12 @@ def sequences(tokenizer):
         yield torch.tensor([ids[:257]], device="cuda")
 
 
+def normalize_tokens(norm, hidden):
+    # Stream._step normalizes a single position. A reduction over a matrix
+    # can use a different FP32 addition order, even for the same final row.
+    return torch.cat([norm(row) for row in hidden.split(1, dim=1)], dim=1)
+
+
 def replay(model, head, ids, rows, mode):
     ReplayMatrix.mode = mode
     stream = Stream(model, head, ids.size(1))
@@ -89,19 +107,24 @@ def replay(model, head, ids, rows, mode):
         lambda module, inputs: parts.append(inputs[0]))
     after = last.post_feedforward_layernorm.register_forward_hook(
         lambda module, inputs, out: parts.append(out))
+    norm_input = model.norm.register_forward_pre_hook(
+        lambda module, inputs: parts.append(inputs[0]))
     try:
         logits = []
         for chunk in ids[:, :-1].split(rows, dim=1):
             parts.clear()
             final = stream._step(chunk)
-            residual, update = parts
-            hidden = model.norm(residual + update)
+            residual, update, final_input = parts
+            reconstructed = residual + update
+            torch.testing.assert_close(reconstructed[:, -1:], final_input, atol=0, rtol=0)
+            hidden = normalize_tokens(model.norm, reconstructed)
             torch.testing.assert_close(hidden[:, -1:], final, atol=0, rtol=0)
             logits.append(head(hidden).squeeze(0))
         return torch.cat(logits)
     finally:
         before.remove()
         after.remove()
+        norm_input.remove()
 
 
 def metrics(ref, candidate, labels):
@@ -126,15 +149,18 @@ def main():
     model, head = chat.load()
     tokenizer = chat.AutoTokenizer.from_pretrained(chat.here, local_files_only=True)
     for rows in (4, 16):
-        results = {"dot": [], "residual": []}
+        results = {(reference, mode): [] for reference in ("packed", "expanded")
+                   for mode in ("dot", "residual")}
         for ids in sequences(tokenizer):
             ref = replay(model, head, ids, rows, "packed")
-            for mode in results:
+            expanded = replay(model, head, ids, rows, "expanded")
+            for mode in ("dot", "residual"):
                 candidate = replay(model, head, ids, rows, mode)
-                results[mode].append(metrics(ref, candidate, ids[0, 1:]))
-        for mode, samples in results.items():
+                for name, baseline in (("packed", ref), ("expanded", expanded)):
+                    results[name, mode].append(metrics(baseline, candidate, ids[0, 1:]))
+        for (reference, mode), samples in results.items():
             delta, kl, gap, flips = torch.cat(samples, dim=1)
-            print(f"replay {mode} rows={rows} positions={delta.numel()} "
+            print(f"replay {mode} reference={reference} rows={rows} positions={delta.numel()} "
                   f"delta_nll={delta.mean():.7g} mean_kl={kl.mean():.7g} "
                   f"max_gap={gap.max():.7g} flips={int(flips.sum())}")
 

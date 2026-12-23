@@ -96,7 +96,10 @@ The experiment compares single BF16 tiles and tiles with a second BF16
 product for the remaining weight error. It checks the layer-zero projections
 against the original single-token kernels, then replays 1,024 fixed next-token
 predictions through all 52 CLI layers at each block size (4 and 16).
-The reference uses the two-warp packed kernels with the same block size.
+The references use the two-warp packed kernels and the CLI's expanded BF16
+weights at the same block size. The final norm runs one position at a time
+to match the CLI. The replay checks the last position exactly both before
+and after normalization.
 Positive delta NLL means worse predictions. KL, top-token flips and the
 largest reference logit gap at a flip help distinguish near ties. Neither
 candidate serves API requests. A failed or incomplete replay gives no
@@ -142,7 +145,7 @@ are timing prompts, not scored BFCL samples.
 ### Independent diagnostics
 
 Set `PULI_PROFILE=rotation` to time the six layer-zero rotations together
-before startup. The experimental fused Walsh-Hadamard transform changes the
+before the offline replay and startup. The experimental fused Walsh-Hadamard transform changes the
 order of FP32 additions. The `puli-rotation-*` log compares its BF16 outputs
 and CUDA graph time to the current implementation. It never serves requests.
 

@@ -22,7 +22,7 @@ case ${PULI_DECODE:-bf16} in
                 echo "Offline rotation profile failed" | tee -a "$log" >&2
             fi
         fi
-        if [[ ${PULI_PROFILE:-0} == replay ]]; then
+        if [[ ${PULI_PROFILE:-0} == replay || ${PULI_PROFILE:-0} == rotation ]]; then
             log=$(mktemp /root/.cache/puli-replay-XXXXXXXX)
             echo "Saving offline projection and model checks in $log"
             # Neither experimental path serves requests. Report any replay
