@@ -22,6 +22,9 @@ case ${PULI_DECODE:-bf16} in
                 log=$(mktemp /root/.cache/puli-profile-XXXXXXXX)
                 echo "Saving preflight timings in $log"
                 PYTHONPATH=/packed:/kernels python3 -u /kernels/check_batch.py --profile | tee "$log"
+                if ! PYTHONPATH=/packed:/kernels:/tools python3 -u /kernels/profile_verify.py 2>&1 | tee -a "$log"; then
+                    echo "Projection cost profile failed" | tee -a "$log" >&2
+                fi
                 # This candidate rounds to BF16 tiles. Measure it in a separate
                 # process only. It must never affect the target or its checks.
                 if ! PYTHONPATH=/packed:/kernels python3 -u /kernels/verify_dot.py 2>&1 | tee -a "$log"; then

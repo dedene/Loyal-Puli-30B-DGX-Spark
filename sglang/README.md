@@ -103,9 +103,14 @@ mismatch stops the server. FP8 applies only to the draft model and the worker
 reports its loaded FP8 parameter count.
 
 `PULI_PROFILE=metrics` retains graph sizes and decode counters in the mounted
-kernel cache. `PULI_PROFILE=1` also runs two isolated tests before loading the
+kernel cache. `PULI_PROFILE=1` also runs isolated tests before loading the
 server. Check the resulting `puli-profile-*` file for the warp sweep, wider
-tiles and paired nibbles in the head. The experimental Tensor Core kernels in
+tiles and paired nibbles in the head. The CUDA graph profile times the six
+packed projections of layer zero, a synthetic BF16 KV projection of matching
+shape and the real output head. It estimates the projection cost as 52 layer
+times plus one head. Rotation and concatenation are included and also timed
+separately. The estimate excludes attention, sampling and the draft model.
+The experimental Tensor Core kernels in
 `kernels/verify_dot.py` round weight tiles to BF16 and report deviations from
 both single-token and expanded BF16 references. They are never used to serve
 requests. Compare the speed results at one and four streams, accepted length
