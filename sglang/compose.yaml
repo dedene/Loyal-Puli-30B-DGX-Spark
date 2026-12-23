@@ -50,7 +50,8 @@ services:
     healthcheck:
       test: ["CMD", "bash", "/tools/health.sh"]
       interval: 15s
-      timeout: 5m
+      # Only the optional long-context diagnostic needs a longer first check.
+      timeout: 17m
       retries: 5
-      start_period: 15m
+      start_period: ${PULI_START_PERIOD:-15m}
       start_interval: 5s

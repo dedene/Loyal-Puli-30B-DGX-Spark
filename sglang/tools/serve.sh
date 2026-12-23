@@ -15,6 +15,13 @@ case ${PULI_DECODE:-bf16} in
             echo '653cf2ffb831cb5c1bd9e1bedd394858b1ea7921a18c129bcb04260bf06a5f16  SHA256SUMS' | sha256sum -c -
             sha256sum --quiet -c SHA256SUMS
         )
+        if [[ ${PULI_PROFILE:-0} == calibrate ]]; then
+            log=$(mktemp /root/.cache/puli-calibrate-XXXXXXXX)
+            echo "Saving offline reference comparisons in $log"
+            if ! PYTHONPATH=/packed:/kernels python3 -u /kernels/calibrate.py 2>&1 | tee "$log"; then
+                echo "Offline calibration failed" | tee -a "$log" >&2
+            fi
+        fi
         if [[ ${PULI_PROFILE:-0} == rotation ]]; then
             log=$(mktemp /root/.cache/puli-rotation-XXXXXXXX)
             echo "Saving offline rotation timings in $log"

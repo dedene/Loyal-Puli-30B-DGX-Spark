@@ -142,12 +142,58 @@ fused draft KV materialization. All twelve tool prompts returned weather
 calls and missed the flight call. Eight reached the 256-token limit. These
 are timing prompts, not scored BFCL samples.
 
+### Two-warp controls on 24 December
+
+One high-reasoning speed suite per setting, in tokens/s. The concurrency
+tests include prefill and use 512 generated tokens per request.
+
+| Draft | Weighted decode | One request | Four combined | Long decode |
+|---|---:|---:|---:|---:|
+| None | 24.58 | 24.18 | 53.55 | 24.02 |
+| Z Lab BF16, block 4 | 22.99 | 24.24 | 31.71 | 25.99 |
+
+At four requests DFlash verified 16 rows per step. Median accepted length
+including the anchor was 2.41 across five intervals. The single-request
+medians were 2.55 for short contexts (55 intervals) and 2.88 above 8,000
+tokens (9 intervals). The six timing prompts with tools all missed the
+flight search. Both settings showed repetitions in Dutch.
+
+The first successful offline replay scored 1,024 positions per shape on
+four fixed sequences. These are differences from the packed path using the
+same number of rows. The gap is the largest difference in reference logits
+between the reference winner and the candidate's choice.
+
+| Rows | BF16 products | Δ mean NLL | Mean KL | Top-token changes | Max gap |
+|---|---:|---:|---:|---:|---:|
+| 4 | 1 | −0.00169 | 0.000592 | 4 | 0.5 |
+| 4 | 2 | −0.00273 | 0.000630 | 3 | 0.5 |
+| 16 | 1 | −0.00302 | 0.000457 | 1 | 0 |
+| 16 | 2 | −0.00387 | 0.000582 | 2 | 1 |
+
+Neither candidate met all initial targets (absolute Δ mean NLL below
+0.002, mean KL below 0.001 and gap below 0.05). At 16 rows the single
+product changed the winning token once, on a tie. These synthetic sequences
+do not establish equivalence for tool calls or long-form generation.
+
 ### Independent diagnostics
 
 Set `PULI_PROFILE=rotation` to time the six layer-zero rotations together
 before the offline replay and startup. The experimental fused Walsh-Hadamard transform changes the
 order of FP32 additions. The `puli-rotation-*` log compares its BF16 outputs
 and CUDA graph time to the current implementation. It never serves requests.
+With two warps the six rotations took 8.23, 8.25 and 10.29 µs at 1, 4 and
+16 rows. The original implementation took 55.42, 70.43 and 131.22 µs.
+Between 99.97% and 99.98% of the BF16 outputs matched exactly.
+
+Use `PULI_PROFILE=calibrate PULI_START_PERIOD=30m` for a separate offline
+run before server startup. Look for `puli-calibrate-*`. It loads the actual
+BF16 files from the unpacker, including the output head, and compares
+single-token and batched predictions inside the same CLI attention loop.
+The results include the gap in units of BF16 spacing at the winning logit.
+`fwht` changes the rotation, `dot` changes the matrix products, `fwht_dot`
+combines them and `head` changes only the output projection. This run uses
+the updated Tensor Core kernel that shares each scale across its column tile.
+Require all four sequences and 20 comparison rows before interpreting it.
 
 For a long-context control, set `CHECK_API=1 PULI_SWA_CHECK=1`. Two consecutive
 batches of four distinct Dutch prompts run before timing at low reasoning.
@@ -166,6 +212,12 @@ Three report the number of repeated ten-word spans in the visible text and
 one checks for exactly two mock order lookups in the same response. Check
 the finish reason and visible word count too. An empty answer has no repeated
 spans. These are probes for regression, not task scores.
+
+In the first control all eight long requests hit the 640-token cap, as did
+the three short writing prompts with no visible answer. The parallel lookup
+returned both IDs correctly in 255 tokens. The revised diagnostic allows
+1,536 tokens for the long prompts and 2,048 for the high-reasoning prompts.
+It counts repetition separately in reasoning and in the visible response.
 
 ### Projection measurements
 

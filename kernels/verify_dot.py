@@ -1,6 +1,6 @@
 """Experimental tl.dot kernels sharing a weight tile across 4..16 tokens.
 
-Uses trit_gemv.pack five-row grouping and trit_gemv._scale for ternary projections,
+Uses trit_gemv.pack five-row grouping and the same scales as trit_gemv._scale,
 and nibble-packed 4-bit weights for lm_head. Intended for DFlash verification
 experiments (M=4..16); FP32 accumulation order and BF16 weight tiles differ from
 single-token packed_ops._mv (no bit-exactness claimed).
@@ -11,9 +11,6 @@ from __future__ import annotations
 import torch
 import triton
 import triton.language as tl
-
-from trit_gemv import _scale
-
 
 _DOT_CONFIGS = [
     triton.Config({"BLOCK_N": 16, "BLOCK_K": 128}, num_warps=4, num_stages=2),
@@ -73,6 +70,8 @@ def _project_dot_kernel(
     acc = tl.zeros((16, BLOCK_N), dtype=tl.float32)
     k_offs = tl.arange(0, BLOCK_K)
     m_i64 = m.to(tl.int64)
+    tl.static_assert(BLOCK_K == 64 or BLOCK_K == 128)
+    base = tl.load(r_ptr + row_i64).to(tl.float32)
 
     for step in tl.range(K // BLOCK_K):
         col = step * BLOCK_K + k_offs
@@ -88,7 +87,15 @@ def _project_dot_kernel(
         ).to(tl.int32)
         val = (byte * mul[:, None]) >> 16
         z = val - 3 * ((val * 171) >> 9) - 1
-        w = z.to(tl.float32) * _scale(s_ptr, g_ptr, r_ptr, row_i64[:, None], col[None, :], K)
+        # A K tile never straddles a 128-column scale group. Broadcast
+        # from one code per output row instead of evaluating exp2 per weight.
+        code = tl.load(s_ptr + row_i64 * (K // 128) + step * BLOCK_K // 128).to(tl.float32)
+        scale = tl.exp2((code - 128.) / 24.) * base
+        gains = tl.load(g_ptr + row_i64[:, None] * (K // 64) + col[None, :] // 64).to(tl.int32)
+        gi = (gains >> ((col[None, :] // 16 % 4) * 2)) & 3
+        lo = tl.where((gi & 1) == 0, .62, .86)
+        hi = tl.where((gi & 1) == 0, 1.12, 1.48)
+        w = z.to(tl.float32) * (tl.where(gi < 2, lo, hi) * scale[:, None])
         acc = _dot(x_tile, w, acc, RESIDUAL)
 
     tl.store(

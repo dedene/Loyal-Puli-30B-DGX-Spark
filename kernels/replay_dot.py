@@ -21,13 +21,14 @@ class ReplayMatrix(PackedMatrix):
         self.stock_q = tensors[key + ".q"]
         self.expanded = None
 
-    def project(self, z):
+    def project(self, z, *, mode=None):
+        mode = self.mode if mode is None else mode
         params = (z, self.q, self.s)
         if not self.output:
             params += (self.g, self.r)
-        if self.mode == "packed":
+        if mode == "packed":
             return (batch.head if self.output else batch.project)(*params)
-        if self.mode == "expanded":
+        if mode == "expanded":
             # Match the stock CLI's multi-token BF16 expansion, retaining
             # each weight across chunks in this offline process only.
             if self.expanded is None:
@@ -38,7 +39,9 @@ class ReplayMatrix(PackedMatrix):
                     self.s if self.output else self.r, self.expanded, k, self.output, 512)
             return torch.nn.functional.linear(z, self.expanded)
         dot = verify_dot.head if self.output else verify_dot.project
-        return dot(*params, residual=self.mode == "residual")
+        if mode not in ("residual", "dot"):
+            raise ValueError(f"Unknown matrix mode {mode}")
+        return dot(*params, residual=mode == "residual")
 
     def forward(self, x):
         if self.g is None and not self.output:

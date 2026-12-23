@@ -1,4 +1,4 @@
-"""Two four-slot batches on the local API, before timed speed trials."""
+"""Three four-slot diagnostic batches on the local API before timed trials."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -23,6 +23,12 @@ def example(index):
     return "\n".join(lines), order, location
 
 
+def repetition(text):
+    words = (text or "").split()
+    spans = [tuple(words[i:i+10]) for i in range(len(words) - 9)]
+    return dict(words=len(words), repeated_10=len(spans) - len(set(spans)), total_10=len(spans))
+
+
 def score(index, response):
     _, order, location = example(index)
     usage = response["usage"]
@@ -38,6 +44,7 @@ def score(index, response):
     spec = ext.get("spec_tokens_details") or {}
     ids = ext.get("output_ids")
     return dict(case=index, prompt=usage["prompt_tokens"], generated=usage["completion_tokens"],
+                reasoning=repetition(choice["message"].get("reasoning_content")), visible=repetition(text),
                 finish=choice["finish_reason"], early=fields.get("bestelnummer") == order,
                 recent=fields.get("afhaalpunt") == location,
                 count=fields.get("controle") == list(range(1, 97)),
@@ -48,12 +55,13 @@ def score(index, response):
 
 def post(prompt, strength, **kwargs):
     payload = dict(model="loyal-puli", messages=[dict(role="user", content=prompt)],
-                   temperature=0, max_tokens=640, return_spec_tokens_details=True,
+                   temperature=0, max_tokens=1536 if strength == "low" else 2048,
+                   return_spec_tokens_details=True,
                    return_output_ids_in_sglext=True, chat_template_kwargs={"reasoning_strength": strength},
                    **kwargs)
     url = f"http://127.0.0.1:{os.environ['PORT']}/v1/chat/completions"
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as reply:
+    with urllib.request.urlopen(req, timeout=330) as reply:
         if "Loyal Puli 30B by Loyal" not in reply.headers.get("X-Model-Credit", ""):
             raise RuntimeError("Missing model credit")
         return json.load(reply)
@@ -82,8 +90,6 @@ def dutch(index):
     response = post(prompts[index], "high", **({"tools": [tool]} if index == 3 else {}))
     choice = response["choices"][0]
     message = choice["message"]
-    words = (message.get("content") or "").split()
-    spans = [tuple(words[i:i+10]) for i in range(len(words) - 9)]
     orders = []
     for call in message.get("tool_calls") or []:
         fn = call["function"]
@@ -96,7 +102,7 @@ def dutch(index):
     calls = len(message.get("tool_calls") or [])
     details = (response.get("sglext") or {}).get("spec_tokens_details") or {}
     return dict(dutch=index, finish=choice["finish_reason"], generated=response["usage"]["completion_tokens"],
-                words=len(words), repeated_10=len(spans) - len(set(spans)), total_10=len(spans),
+                reasoning=repetition(message.get("reasoning_content")), **repetition(message.get("content")),
                 calls=calls, both_orders=calls == 2 and sorted(orders) == ["00428", "00713"],
                 accepted=details.get("spec_accept_length"))
 
