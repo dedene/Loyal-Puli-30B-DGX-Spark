@@ -155,6 +155,12 @@ This tests recall and exercises cache reuse. It cannot prove numerical
 equivalence. Incomplete diagnostics do not block speed measurements and
 must be investigated separately before choosing a variant.
 
+The same diagnostic finishes with four fixed Dutch requests at high reasoning.
+Three report the number of repeated ten-word spans in the visible text and
+one checks for exactly two mock order lookups in the same response. Check
+the finish reason and visible word count too. An empty answer has no repeated
+spans. These are probes for regression, not task scores.
+
 ### Projection measurements
 
 With 16 rows, the original Tensor Core experiment measured 208 µs for the

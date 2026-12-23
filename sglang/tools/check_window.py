@@ -46,17 +46,59 @@ def score(index, response):
                 proposed=spec.get("spec_num_proposed_drafts"), correct=spec.get("spec_num_correct_drafts"))
 
 
-def request(index):
-    prompt, _, _ = example(index)
+def post(prompt, strength, **kwargs):
     payload = dict(model="loyal-puli", messages=[dict(role="user", content=prompt)],
                    temperature=0, max_tokens=640, return_spec_tokens_details=True,
-                   return_output_ids_in_sglext=True, chat_template_kwargs={"reasoning_strength": "low"})
+                   return_output_ids_in_sglext=True, chat_template_kwargs={"reasoning_strength": strength},
+                   **kwargs)
     url = f"http://127.0.0.1:{os.environ['PORT']}/v1/chat/completions"
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as reply:
         if "Loyal Puli 30B by Loyal" not in reply.headers.get("X-Model-Credit", ""):
             raise RuntimeError("Missing model credit")
-        return score(index, json.load(reply))
+        return json.load(reply)
+
+
+def request(index):
+    return score(index, post(example(index)[0], "low"))
+
+
+def dutch(index):
+    # Keep these fixed across variants, separate from the timed workload's
+    # random prefixes. No actual tools are connected.
+    prompts = (
+        "Schrijf in 180 woorden een mail aan een klant. De verhuis van zijn webshop wordt een week "
+        "uitgesteld omdat er nog fouten zitten in de voorraadgegevens. Leg uit wat er nu gebeurt.",
+        "Leg in 180 woorden aan ouders uit hoe ze hun kind leren plannen voor een toets. "
+        "Geef drie concrete voorbeelden en vermijd vaktaal.",
+        "Nodig de buren in 180 woorden uit voor een boekenruil in de bibliotheek. "
+        "Vermeld het uur, wat ze mogen meebrengen en hoe ze zich inschrijven.",
+        "Controleer de status van bestellingen 00428 en 00713. Roep voor elk nummer nu de tool "
+        "lookup_order aan. Geef beide oproepen in hetzelfde antwoord.",
+    )
+    tool = dict(type="function", function=dict(name="lookup_order", description="Controleer één bestelling.",
+                parameters=dict(type="object", properties=dict(order_id=dict(type="string")),
+                                required=["order_id"])))
+    response = post(prompts[index], "high", **({"tools": [tool]} if index == 3 else {}))
+    choice = response["choices"][0]
+    message = choice["message"]
+    words = (message.get("content") or "").split()
+    spans = [tuple(words[i:i+10]) for i in range(len(words) - 9)]
+    orders = []
+    for call in message.get("tool_calls") or []:
+        fn = call["function"]
+        try:
+            args = json.loads(fn["arguments"])
+        except (ValueError, TypeError):
+            args = None
+        if fn["name"] == "lookup_order" and args in ({"order_id": "00428"}, {"order_id": "00713"}):
+            orders.append(args["order_id"])
+    calls = len(message.get("tool_calls") or [])
+    details = (response.get("sglext") or {}).get("spec_tokens_details") or {}
+    return dict(dutch=index, finish=choice["finish_reason"], generated=response["usage"]["completion_tokens"],
+                words=len(words), repeated_10=len(spans) - len(set(spans)), total_10=len(spans),
+                calls=calls, both_orders=calls == 2 and sorted(orders) == ["00428", "00713"],
+                accepted=details.get("spec_accept_length"))
 
 
 def main():
@@ -68,6 +110,8 @@ def main():
             for result in results:
                 print(json.dumps(result))
             print(f"batch={start // 4 + 1} seconds={time.monotonic() - now:.2f}")
+        for result in pool.map(dutch, range(4)):
+            print(json.dumps(result))
 
 
 if __name__ == "__main__":
