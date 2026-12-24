@@ -4,6 +4,12 @@ echo "Based on Loyal Puli 30B by Loyal (https://loyal.ai), ${PULI_DECODE:-bf16} 
 model=/weights/4050012f-bf16
 [[ -f $model/COMPLETE ]] || exit 3
 srt=/sgl-workspace/sglang/python/sglang/srt
+if [[ ! ${PULI_WIDE_MLP:-0} =~ ^[01]$ || ( ${PULI_WIDE_MLP:-0} == 1 &&
+      ( ${PULI_DECODE:-bf16} != packed || $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[68]$ ||
+        ${PULI_DOT_MIN_ROWS:-0} != 4 ) ) ]]; then
+    echo "Wide MLP tiles require packed DFlash-6/8 with dot from four rows" >&2
+    exit 2
+fi
 if [[ ! ${PULI_FUSED_NORM:-0} =~ ^[01]$ || ( ${PULI_FUSED_NORM:-0} == 1 && ${PULI_DECODE:-bf16} != packed ) ]]; then
     echo "PULI_FUSED_NORM must be 0 or 1 and requires packed decode when enabled" >&2
     exit 2
@@ -132,6 +138,7 @@ if [[ ${PULI_PROFILE:-0} != 0 ]]; then
     counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights|^Window diagnostic (start|end).*|Puli dot dispatch: [0-9]+ rows|Puli experimental FWHT enabled'
     counters+='|Puli fused norm ready, max rel_l2=[0-9.e+-]+'
     counters+='|Puli wide dot checked [0-9]+ rows, width [0-9]+, head (True|False)'
+    counters+='|Puli wide MLP checked [0-9]+ rows, mlp\.[a-z_]+'
     counters+='|^Puli trace .*'
     exec > >(tee >(grep --line-buffered -oE "$counters" > "$stats")) 2>&1
 fi

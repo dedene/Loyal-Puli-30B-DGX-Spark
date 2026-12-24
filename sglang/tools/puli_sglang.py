@@ -15,6 +15,7 @@ ROOT = Path("/packed")
 WARPS = int(os.environ.get("PULI_WARPS", "2"))
 FWHT = os.environ.get("PULI_FWHT") == "1"
 DOT_MIN_ROWS = int(os.environ.get("PULI_DOT_MIN_ROWS", "0"))
+WIDE_MLP = os.environ.get("PULI_WIDE_MLP") == "1"
 ACTIVE_ROWS = ContextVar("puli_active_rows", default=0)
 
 
@@ -70,7 +71,7 @@ def graph_sizes():
 
 
 @torch.no_grad()
-def warm_dot(d, weights, *, output=False):
+def warm_dot(d, weights, *, output=False, wide_name=None):
     """Autotune here, in the target process, before SGLang captures graphs."""
     import verify_dot
     from batch import head
@@ -92,6 +93,11 @@ def warm_dot(d, weights, *, output=False):
         actual = fn(z[:rows], *weights)
         if not torch.equal(actual, full[:rows]):
             raise RuntimeError(f"Dot prefix mismatch at {rows} rows")
+        if wide_name and rows > 16:
+            candidate = verify_dot.project(z[:rows], *weights, wide_mlp=True)
+            if not torch.equal(candidate, actual):
+                raise RuntimeError(f"Wide MLP mismatch for {wide_name} at {rows} rows")
+            print(f"Puli wide MLP checked {rows} rows, {wide_name}", flush=True)
         ref = reference(z[:rows], *weights).float()
         error = (actual.float() - ref).norm() / ref.norm()
         if not error.item() < 0.004:
@@ -142,8 +148,9 @@ def packed(tensors, name, warm):
     if s.shape != (n, k // 128) or g.shape != (n, k // 64) or r.shape != (n, 1):
         raise ValueError(f"Unexpected metadata for {name}")
     grouped = trit_gemv.pack(q, (n, k))
+    wide = WIDE_MLP and name in ("mlp.up_proj", "mlp.gate_proj", "mlp.down_proj")
     if DOT_MIN_ROWS and warm:
-        warm_dot(d, (grouped, s, g, r))
+        warm_dot(d, (grouped, s, g, r), wide_name=name if wide else None)
 
     def apply(x):
         z = rotate(x, d)
@@ -151,7 +158,7 @@ def packed(tensors, name, warm):
             return trit_gemv.linear(z, grouped, s, g, r)
         if use_dot():
             import verify_dot
-            return verify_dot.project(z, grouped, s, g, r)
+            return verify_dot.project(z, grouped, s, g, r, wide_mlp=wide)
         return project(z, grouped, s, g, r, warps=WARPS)
 
     return apply, n

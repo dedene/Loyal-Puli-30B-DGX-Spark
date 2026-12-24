@@ -378,6 +378,27 @@ rows marked `exact=True`. This checks one synthetic input per shape and
 leaves the server's tuning choices alone. Remeasure promising candidates
 in the full server before drawing throughput conclusions.
 
+On 24 December all 108 alternatives matched the 12 controls on the
+sampled inputs. For the MLP, a 64-column tile with K=128, eight warps
+and two stages reduced the following CUDA graph replay times (µs).
+
+| Projection | Rows | Autotuned | Wide tile |
+|---|---:|---:|---:|
+| Up | 24 | 382.00 | 315.89 |
+| Down | 24 | 593.39 | 455.95 |
+| Up | 32 | 462.46 | 319.38 |
+| Down | 32 | 662.34 | 461.91 |
+
+Set `PULI_WIDE_MLP=1` for a separate DFlash-6 or DFlash-8 trial.
+It uses that tile for the up, gate and down projections above 16 rows.
+Attention, the vocabulary projection and narrower batches keep their
+usual kernels. The sweep did not measure the gate or 18-row timings.
+Before capture, require six `Puli wide MLP checked` lines for layer zero,
+three each for 18 and 24 rows (block 6) or 24 and 32 rows (block 8).
+Each launch must agree exactly with the corresponding ordinary dot
+output on the startup input. Compare against the same block size and
+draft precision with the flag off before attributing any end-to-end gain.
+
 ### Optional residual fusion
 
 Set `PULI_FUSED_NORM=1` only with packed decode for an isolated trial.

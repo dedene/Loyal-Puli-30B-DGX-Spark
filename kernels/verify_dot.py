@@ -109,7 +109,7 @@ def _project_dot_kernel(
     )
 
 
-def project(x, q, s, g, r, *, residual=False):
+def project(x, q, s, g, r, *, residual=False, wide_mlp=False):
     """Ternary tl.dot projection for 4..32 post-rotation BF16 tokens."""
     n, k = s.shape[0], x.shape[-1]
     m = x.numel() // k
@@ -117,6 +117,15 @@ def project(x, q, s, g, r, *, residual=False):
         raise ValueError("Expected 4..32 BF16 tokens, five-row packed q, and K % 512 == 0")
     x_2d = x.contiguous().reshape(m, k)
     y = x.new_empty((*x.shape[:-1], n))
+    if wide_mlp and m > 16:
+        if residual or m not in (18, 24, 32):
+            raise ValueError("Wide MLP tiles require single-dot DFlash-6 or DFlash-8 verification")
+        # Same launch as the offline sweep, bypassing the narrow autotune cache.
+        _project_dot_kernel.fn[(triton.cdiv(n, 64),)](
+            x_2d, q, s, g, r, y.reshape(m, n), m, n, k, False, 32, 64, 128,
+            num_warps=8, num_stages=2,
+        )
+        return y
     grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]),)
     _project_dot_kernel[grid](x_2d, q, s, g, r, y.reshape(m, n), m, n, k, residual, 16 if m <= 16 else 32)
     return y
