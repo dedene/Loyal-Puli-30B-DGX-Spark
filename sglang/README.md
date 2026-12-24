@@ -370,6 +370,37 @@ and the head) and all four dispatch sizes. This checks the wider kernel
 against the existing dot math on a sample. Check acceptance, agent steps,
 long prompts and Dutch tools separately before selecting a block size.
 
+On 24 December the BF16 assistant passed all seven startup comparisons
+and ran all four verification shapes at both block sizes. The following
+high-reasoning results use the usual MLP tiles, without residual fusion.
+Each rate is from one speed suite. The 512-token concurrency requests
+all reached the cap with empty visible content. The rates include time
+spent generating reasoning and do not measure completed coding tasks.
+
+| Block | Weighted decode | One request | Four combined | Long decode | Prefill at 27k | Steps/min | Steps with tools |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 6 | 31.83 | 37.27 | 73.12 | 35.26 | 1333 | 8.43 | 7/8 |
+| 8 | 31.20 | 40.48 | 67.34 | 40.59 | 1340 | 12.88 | 8/8 |
+
+Median accepted lengths including the anchor for one short, one long
+and four simultaneous requests were 2.85, 3.185 and 2.69 with block 6
+(55, 14 and 4 intervals) and 2.75, 4.22 and 2.69 with block 8 (53, 12
+and 4). The agent generated 1,434 and 913 tokens respectively. Step four
+of the block 6 trial reached 300 tokens without a call.
+
+Both settings passed five of eight long recall checks, hit the limit once
+and returned both order IDs. All three fixed Dutch writing prompts used
+the full 2,048 tokens without visible text at both settings. The second
+prompt repeated 1,033 of 1,517 ten-word spans in the reasoning each time.
+All three speed prompts missed the flight. The separate Dutch tools trials
+scored 4/8 and 3/8. Both missed two parallel calls and failed the colour
+and location checks. Block 8 also used an airport code for a city.
+
+The pinned SGLang adaptive controller accepts EAGLE and EAGLE3 only
+(`speculative/adaptive_spec_params.py`). DFlash fixes the block size
+during worker initialization and uses it to shape the draft KV locations
+and auxiliary graphs. Compare separate server configurations.
+
 Use `PULI_PROFILE=tiles` to run a separate CUDA graph sweep before the
 server starts. The `puli-tiles-*` log compares the usual autotuned MLP up,
 MLP down and output head with alternate widths at 2, 4 and 8 warps.
