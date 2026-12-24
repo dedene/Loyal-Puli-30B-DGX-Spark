@@ -287,8 +287,9 @@ prefill. Long decode excludes it. The prefill prompt had about 27k tokens.
 | Off | None | 26.38 | 26.07 | 55.81 | 25.93 | 1346 | 7.90 |
 | 4 | None | 26.46 | 25.98 | 71.01 | 25.75 | 1359 | 7.78 |
 | 4 | Z Lab BF16, block 4 | 28.20 | 29.80 | 98.48 | 31.00 | 1324 | 8.45 |
+| 4 | Z Lab FP8, block 4 | 30.92 | 34.80 | 103.62 | 33.88 | 1327 | 10.86 |
 
-Both dot runs called tools on all eight agent steps. With the BF16 draft,
+All three dot runs called tools on all eight agent steps. With the BF16 draft,
 the server captured 4, 8, 12 and 16 verification positions. Median accepted
 length including the anchor was 2.645 at one request below 8k tokens (60
 intervals), 2.95 at one request from 8k (18) and 2.54 at four requests (5).
@@ -303,6 +304,17 @@ suite. One Dutch speed prompt received an English email in each run.
 The Dutch tool scores were 3/8 and 2/8 respectively. The extra failure
 used airport codes ATL and BOS where the scorer expected city names.
 These small samples cannot establish a change in accuracy.
+
+The FP8 assistant used 2,555,904,000 FP8 weights. SGLang disabled fused
+draft KV materialization. The same four graphs ran, with median accepted
+lengths of 2.575, 2.98 and 2.48 respectively (60, 15 and 5 intervals).
+Agent replies totaled 991 tokens against 1,238 with BF16 drafting.
+The speedup in steps/min includes this change in response length.
+FP8 passed four long probes, hit two caps and returned both order IDs.
+All three fixed writing probes hit the cap. Two produced no visible
+answer and one repeated 645 of 728 ten-word spans. Two of three Dutch
+speed responses also repeated text. All three flight calls were missing.
+Keep FP8 experimental until the writing failures have been investigated.
 
 ### Isolated writing diagnostic
 

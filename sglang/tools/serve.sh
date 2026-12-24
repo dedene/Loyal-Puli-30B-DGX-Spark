@@ -132,6 +132,7 @@ if [[ ${PULI_PROFILE:-0} != 0 ]]; then
     counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights|^Window diagnostic (start|end).*|Puli dot dispatch: [0-9]+ rows|Puli experimental FWHT enabled'
     counters+='|Puli fused norm ready, max rel_l2=[0-9.e+-]+'
     counters+='|Puli wide dot checked [0-9]+ rows, width [0-9]+, head (True|False)'
+    counters+='|^Puli trace .*'
     exec > >(tee >(grep --line-buffered -oE "$counters" > "$stats")) 2>&1
 fi
 exec python3 -m sglang.launch_server "${args[@]}"

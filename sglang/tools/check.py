@@ -40,17 +40,30 @@ def post(prompt, model="loyal-puli", *, raw=False, **kwargs):
         return response["choices"][0]["message"]
 
 
+def fingerprint(token):
+    data = token.get("bytes")
+    if data is None:
+        if not token.get("token"):
+            raise ValueError("Missing token bytes and text")
+        data = token["token"].encode("utf-8")
+    return hashlib.sha256(bytes(data)).hexdigest()[:16]
+
+
 def token_trace(response, scores):
     ids = response["sglext"]["output_ids"]
-    if not ids or len(ids) != response["usage"]["completion_tokens"]:
+    # SGLang groups output IDs by choice. This probe requests one choice.
+    if ids and isinstance(ids[0], list):
+        if len(ids) != 1:
+            raise ValueError("Unexpected number of ID sequences")
+        ids = ids[0]
+    if not ids or not all(type(i) is int for i in ids) or len(ids) != response["usage"]["completion_tokens"]:
         raise ValueError("Incomplete token IDs")
     rows = [{"id": hashlib.sha256(str(i).encode()).hexdigest()[:16]} for i in ids]
     if scores:
-        content = response["choices"][0]["logprobs"]["content"]
+        content = (response["choices"][0].get("logprobs") or {}).get("content") or []
+        if len(content) != len(ids):
+            raise ValueError(f"{len(content)} logprob rows for {len(ids)} token IDs")
         for row, item in zip(rows, content, strict=True):
-            def fingerprint(t):
-                return hashlib.sha256(bytes(t["bytes"])).hexdigest()[:16]
-
             top = sorted(item["top_logprobs"], key=lambda t: -t["logprob"])
             if len(top) < 2 or not all(math.isfinite(t["logprob"]) for t in top):
                 raise ValueError("Incomplete top logprobs")
@@ -65,7 +78,8 @@ def trace_writing():
     prompt = ("Schrijf in 180 woorden een mail aan een klant. De verhuis van zijn webshop wordt een week "
               "uitgesteld omdat er nog fouten zitten in de voorraadgegevens. Leg uit wat er nu gebeurt.")
     settings = {k: os.environ[k] for k in ("SPEC", "DRAFT_TOKENS", "PULI_DRAFT_FP8", "PULI_DOT_MIN_ROWS")}
-    with tempfile.NamedTemporaryFile(mode="w", prefix="puli-trace-", dir="/root/.cache", delete=False) as log:
+    with tempfile.NamedTemporaryFile(mode="w", prefix="puli-trace-", dir=os.path.expanduser("~/.cache"),
+                                     delete=False) as log:
         print("Puli trace", log.name, flush=True)
         json.dump({"credit": "Based on Loyal Puli 30B by Loyal (https://loyal.ai), " + decode,
                    "settings": settings}, log)
@@ -102,4 +116,6 @@ if os.environ.get("PULI_TRACE") == "1":
     try:
         trace_writing()
     except (OSError, KeyError, TypeError, ValueError, AssertionError) as error:
-        print(f"Puli trace incomplete: {type(error).__name__}", flush=True)
+        # Retain a diagnostic even after Compose has replaced the container.
+        detail = str(error) if isinstance(error, (ValueError, KeyError)) else type(error).__name__
+        print(f"Puli trace incomplete: {detail}", flush=True)
