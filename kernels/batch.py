@@ -9,7 +9,7 @@ def tiles(count):
     # four in the original two-warp kernel would need >160 registers per thread.
     if count in (1, 2, 3, 4):
         return 1
-    if count in (6, 8, 9, 12, 16):
+    if count in (6, 8, 9, 12, 16, 18, 24, 32):
         return count // (4 if count % 4 == 0 else 3)
     raise ValueError(f"Unsupported packed row count: {count}")
 

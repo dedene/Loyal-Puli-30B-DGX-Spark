@@ -51,7 +51,7 @@ def check(matrix, name, fn, sizes, args):
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--verify-block", type=int, choices=(1, 2, 3, 4))
+    mode.add_argument("--verify-block", type=int, choices=(1, 2, 3, 4, 6, 8))
     mode.add_argument("--profile", action="store_true")
     parser.add_argument("--warps", type=int, choices=(2, 4, 8), default=2)
     args = parser.parse_args()

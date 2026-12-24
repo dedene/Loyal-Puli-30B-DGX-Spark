@@ -62,6 +62,13 @@ def use_dot():
     return bool(DOT_MIN_ROWS) and ACTIVE_ROWS.get() >= DOT_MIN_ROWS
 
 
+def graph_sizes():
+    if os.environ.get("SPEC") == "dflash":
+        block = int(os.environ.get("DRAFT_TOKENS", "4"))
+        return tuple(block * slots for slots in (4, 3, 2, 1))
+    return (4,)
+
+
 @torch.no_grad()
 def warm_dot(d, weights, *, output=False):
     """Autotune here, in the target process, before SGLang captures graphs."""
@@ -70,10 +77,15 @@ def warm_dot(d, weights, *, output=False):
 
     fn = verify_dot.head if output else verify_dot.project
     reference = head if output else project
-    sizes = (16, 12, 8, 4) if os.environ["SPEC"] == "dflash" else (4,)
+    sizes = graph_sizes()
     x = torch.arange(sizes[0] * d.numel(), device=d.device, dtype=torch.float32)
     z = rotate((x * 0.017).sin().view(sizes[0], -1).bfloat16(), d)
-    full = fn(z, *weights)
+    if sizes[0] > 16:
+        # Build the reference from two already calibrated 12- or 16-row
+        # products. Compare every position, including the second half.
+        full = torch.cat([fn(part, *weights) for part in z.chunk(2)], dim=0)
+    else:
+        full = fn(z, *weights)
     for rows in sizes:
         if rows < DOT_MIN_ROWS:
             continue
@@ -84,6 +96,8 @@ def warm_dot(d, weights, *, output=False):
         error = (actual.float() - ref).norm() / ref.norm()
         if not error.item() < 0.004:
             raise RuntimeError(f"Dot projection error for {rows} rows: {error.item()}")
+    if sizes[0] > 16:
+        print(f"Puli wide dot checked {sizes[0]} rows, width {d.numel()}, head {output}", flush=True)
 
 
 @lru_cache(maxsize=1)
@@ -110,9 +124,10 @@ def rotate(x, d):
 @torch.no_grad()
 def check_rotation(d):
     # Compile before graph capture. No global RNG changes during model load.
-    x = torch.arange(16 * d.numel(), device=d.device, dtype=torch.float32)
-    x = (x * 0.017).sin().view(16, -1).bfloat16()
-    for rows in (1, 2, 3, 4, 8, 12, 16):
+    sizes = sorted({1, 2, 3, 4, 8, 12, 16, *graph_sizes()})
+    x = torch.arange(sizes[-1] * d.numel(), device=d.device, dtype=torch.float32)
+    x = (x * 0.017).sin().view(sizes[-1], -1).bfloat16()
+    for rows in sizes:
         ref = rot(x[:rows] * d).bfloat16().float()
         y = rotate(x[:rows], d).float()
         error = (ref - y).norm() / ref.norm()

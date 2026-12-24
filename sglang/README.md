@@ -276,6 +276,51 @@ based on the observed single-product error near 0.0026. It is separate
 from the full-model replay and quality checks. Check `Puli dot dispatch`
 in the metrics file before attributing a speed result to this path.
 
+### Tensor Core trials on 24 December
+
+Each row is a high-reasoning run at temperature zero with FWHT and four
+slots. Rates are tokens/s except the last column. Concurrency includes
+prefill. Long decode excludes it. The prefill prompt had about 27k tokens.
+
+| Dot threshold | Draft | Weighted decode | One request | Four combined | Long decode | Prefill | Agent steps/min |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Off | None | 26.38 | 26.07 | 55.81 | 25.93 | 1346 | 7.90 |
+| 4 | None | 26.46 | 25.98 | 71.01 | 25.75 | 1359 | 7.78 |
+| 4 | Z Lab BF16, block 4 | 28.20 | 29.80 | 98.48 | 31.00 | 1324 | 8.45 |
+
+Both dot runs called tools on all eight agent steps. With the BF16 draft,
+the server captured 4, 8, 12 and 16 verification positions. Median accepted
+length including the anchor was 2.645 at one request below 8k tokens (60
+intervals), 2.95 at one request from 8k (18) and 2.54 at four requests (5).
+These intervals include the agent loop and exclude the fixed diagnostics.
+
+The dot run without drafting passed two of eight long checks and hit the
+limit four times. With BF16 drafting it passed four and hit the limit twice.
+None of the eight output token hashes matched between runs. Both produced
+two visible Dutch writing responses and both order IDs. One visible text
+was cut off with drafting. Both missed all three flight calls in the speed
+suite. One Dutch speed prompt received an English email in each run.
+The Dutch tool scores were 3/8 and 2/8 respectively. The extra failure
+used airport codes ATL and BOS where the scorer expected city names.
+These small samples cannot establish a change in accuracy.
+
+### Longer speculative blocks
+
+The pinned SGLang startup log reports a native draft block size of 16.
+To test intermediate sizes, use `SPEC=dflash PULI_DECODE=packed PULI_WARPS=2
+PULI_FWHT=1 PULI_DOT_MIN_ROWS=4 PARALLEL=4` and set `DRAFT_TOKENS` to
+6 or 8. Keep the same draft precision, normalization and reasoning settings
+as the four-position control. A block includes its anchor.
+
+The 6-position trial needs 6, 12, 18 and 24 rows. The 8-position trial
+needs 8, 16, 24 and 32. Above 16 rows, the dot kernels share a weight tile
+across 32 rows, masking unused positions. During startup every enabled shape
+must match a prefix of two shorter dot products on identical rotated inputs.
+Look for seven `Puli wide dot checked` lines (six layer-zero projections
+and the head) and all four dispatch sizes. This checks the wider kernel
+against the existing dot math on a sample. Check acceptance, agent steps,
+long prompts and Dutch tools separately before selecting a block size.
+
 ### Optional residual fusion
 
 Set `PULI_FUSED_NORM=1` only with packed decode for an isolated trial.
@@ -334,9 +379,9 @@ two-warp kernel took 1,115, 983 and 13,647 µs respectively. Relative L2
 error against the packed reference was about 0.0026 for the Tensor Core
 experiment. Those isolated timings do not predict end-to-end throughput.
 
-DFlash counts the anchor in each block. During target verification the adapter
-handles up to 16 positions in one grid, with groups of at most four positions
-per program. Graph capture logs the verification sizes. Before startup the
+DFlash counts the anchor in each block. The packed reference processes up
+to four positions per program. The dot path handles up to 32 positions per
+program. Graph capture logs the verification sizes. Before startup the
 trials compare all six layer-zero projections and the output head with
 independent packed single-token calls for each required block shape. Any
 mismatch stops the server. FP8 applies only to the draft model and the worker

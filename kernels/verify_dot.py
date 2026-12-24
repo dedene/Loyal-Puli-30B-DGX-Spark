@@ -1,8 +1,8 @@
-"""Experimental tl.dot kernels sharing a weight tile across 4..16 tokens.
+"""Experimental tl.dot kernels sharing a weight tile across 4..32 tokens.
 
 Uses trit_gemv.pack five-row grouping and the same scales as trit_gemv._scale,
 and nibble-packed 4-bit weights for lm_head. Intended for DFlash verification
-experiments (M=4..16); FP32 accumulation order and BF16 weight tiles differ from
+experiments (M=4..32); FP32 accumulation order and BF16 weight tiles differ from
 single-token packed_ops._mv (no bit-exactness claimed).
 """
 
@@ -33,7 +33,7 @@ def _dot(x, w, acc, RESIDUAL: tl.constexpr):
     return acc
 
 
-@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL"])
+@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL", "BLOCK_M"])
 @triton.jit
 def _project_dot_kernel(
     x_ptr,
@@ -46,11 +46,12 @@ def _project_dot_kernel(
     N: tl.constexpr,
     K: tl.constexpr,
     RESIDUAL: tl.constexpr,
+    BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
     pid_n = tl.program_id(0)
-    m = tl.arange(0, 16)
+    m = tl.arange(0, BLOCK_M)
     m_mask = m < M
 
     row = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -67,7 +68,7 @@ def _project_dot_kernel(
         tl.where(pos == 1, 21846, tl.where(pos == 2, 7282, tl.where(pos == 3, 2428, 810))),
     )
 
-    acc = tl.zeros((16, BLOCK_N), dtype=tl.float32)
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     k_offs = tl.arange(0, BLOCK_K)
     m_i64 = m.to(tl.int64)
     tl.static_assert(BLOCK_K == 64 or BLOCK_K == 128)
@@ -106,18 +107,20 @@ def _project_dot_kernel(
 
 
 def project(x, q, s, g, r, *, residual=False):
-    """Ternary tl.dot projection for 4..16 post-rotation BF16 tokens."""
+    """Ternary tl.dot projection for 4..32 post-rotation BF16 tokens."""
     n, k = s.shape[0], x.shape[-1]
     m = x.numel() // k
-    if not 4 <= m <= 16 or x.dtype != torch.bfloat16 or q.shape != (triton.cdiv(n, 5), k) or k % 512:
-        raise ValueError("Expected 4..16 BF16 tokens, five-row packed q, and K % 512 == 0")
+    if not 4 <= m <= 32 or x.dtype != torch.bfloat16 or q.shape != (triton.cdiv(n, 5), k) or k % 512:
+        raise ValueError("Expected 4..32 BF16 tokens, five-row packed q, and K % 512 == 0")
     x_2d = x.contiguous().reshape(m, k)
     y = x.new_empty((*x.shape[:-1], n))
     grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]),)
-    _project_dot_kernel[grid](x_2d, q, s, g, r, y.reshape(m, n), m, n, k, residual)
+    _project_dot_kernel[grid](x_2d, q, s, g, r, y.reshape(m, n), m, n, k, residual, 16 if m <= 16 else 32)
     return y
 
 
+# Share the chosen K tile across head widths. A different K tile can change
+# the accumulation order of the low and high nibbles.
 @triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL"])
 @triton.jit
 def _head_dot_kernel(
@@ -129,12 +132,13 @@ def _head_dot_kernel(
     N: tl.constexpr,
     K: tl.constexpr,
     RESIDUAL: tl.constexpr,
+    BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
     HALF_K: tl.constexpr = BLOCK_K // 2
     pid_n = tl.program_id(0)
-    m = tl.arange(0, 16)
+    m = tl.arange(0, BLOCK_M)
     m_mask = m < M
 
     row = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -143,7 +147,7 @@ def _head_dot_kernel(
     row_i64 = row_safe.to(tl.int64)
     m_i64 = m.to(tl.int64)
 
-    acc = tl.zeros((16, BLOCK_N), dtype=tl.float32)
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     k_offs = tl.arange(0, BLOCK_K)
     b_offs = tl.arange(0, HALF_K)
 
@@ -155,7 +159,7 @@ def _head_dot_kernel(
             other=0.0,
             eviction_policy="evict_last",
         )
-        x_lo, x_hi = tl.split(tl.reshape(x_raw, (16, HALF_K, 2)))
+        x_lo, x_hi = tl.split(tl.reshape(x_raw, (BLOCK_M, HALF_K, 2)))
 
         b_col = step * HALF_K + b_offs
         byte = tl.load(
@@ -180,21 +184,21 @@ def _head_dot_kernel(
 
 
 def head(x, q, scale, *, residual=False):
-    """Four-bit tl.dot output projection for 4..16 post-rotation BF16 tokens."""
+    """Four-bit tl.dot output projection for 4..32 post-rotation BF16 tokens."""
     n, k = scale.shape[0], x.shape[-1]
     m = x.numel() // k
     if (
-        not 4 <= m <= 16
+        not 4 <= m <= 32
         or x.dtype != torch.bfloat16
         or q.shape != (n, k // 2)
         or scale.shape != (n, k // 64)
         or k % 512
     ):
-        raise ValueError("Expected 4..16 BF16 tokens, 4-bit head weights, and K % 512 == 0")
+        raise ValueError("Expected 4..32 BF16 tokens, 4-bit head weights, and K % 512 == 0")
     x_2d = x.contiguous().reshape(m, k)
     y = x.new_empty((*x.shape[:-1], n))
     grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]),)
-    _head_dot_kernel[grid](x_2d, q, scale, y.reshape(m, n), m, n, k, residual)
+    _head_dot_kernel[grid](x_2d, q, scale, y.reshape(m, n), m, n, k, residual, 16 if m <= 16 else 32)
     return y
 
 

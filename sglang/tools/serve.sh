@@ -15,15 +15,17 @@ fi
 if [[ ${PULI_DOT_MIN_ROWS:-0} != 0 ]]; then
     if [[ ${PULI_FWHT:-0} != 1 || ${PULI_WARPS:-2} != 2 || ! $PULI_DOT_MIN_ROWS =~ ^[48]$ ||
           ( $SPEC == none && $PULI_DOT_MIN_ROWS != 4 ) ||
-          ( $SPEC != none && ( $SPEC != dflash || $DRAFT_TOKENS != 4 ) ) ]]; then
-        echo "Dot trial needs FWHT, two warps and either plain decode at 4 rows or DFlash-4 at 4 or 8 rows" >&2
+          ( $SPEC != none && ( $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[468]$ ) ) ||
+          ( $SPEC == dflash && $DRAFT_TOKENS != 4 && $PULI_DOT_MIN_ROWS != 4 ) ]]; then
+        echo "Dot trial needs FWHT and two warps. Use threshold 4 for plain decode or DFlash-4/6/8, or threshold 8 for DFlash-4." >&2
         exit 2
     fi
 fi
 case ${PULI_DECODE:-bf16} in
     packed)
-        if [[ $PARALLEL != 4 || ( $SPEC != none && ( $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[234]$ ) ) ]]; then
-            echo "Packed decode needs 4 slots and either SPEC=none or dflash with 2, 3 or 4 positions" >&2
+        if [[ $PARALLEL != 4 || ( $SPEC != none && ( $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[23468]$ ) ) ||
+              ( $SPEC == dflash && $DRAFT_TOKENS =~ ^[68]$ && ${PULI_DOT_MIN_ROWS:-0} != 4 ) ]]; then
+            echo "Packed decode needs 4 slots and SPEC=none or dflash with 2/3/4 positions (6/8 require dot from 4)" >&2
             exit 2
         fi
         (
@@ -122,6 +124,7 @@ if [[ ${PULI_PROFILE:-0} != 0 ]]; then
     # Graph capture's progress bar can precede a size marker on the same line.
     counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights|^Window diagnostic (start|end).*|Puli dot dispatch: [0-9]+ rows|Puli experimental FWHT enabled'
     counters+='|Puli fused norm ready, max rel_l2=[0-9.e+-]+'
+    counters+='|Puli wide dot checked [0-9]+ rows, width [0-9]+, head (True|False)'
     exec > >(tee >(grep --line-buffered -oE "$counters" > "$stats")) 2>&1
 fi
 exec python3 -m sglang.launch_server "${args[@]}"
