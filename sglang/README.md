@@ -479,6 +479,15 @@ one checks for exactly two mock order lookups in the same response. Check
 the finish reason and visible word count too. An empty answer has no repeated
 spans. These are probes for regression, not task scores.
 
+To investigate capped writing responses separately, use
+`CHECK_API=1 PULI_SWA_CHECK=writing`. This replaces the long-context
+diagnostic with two batches of the same four Dutch requests. Both allow
+4,096 tokens per request. High reasoning runs first, then low. Check for
+eight records in `puli-window-*`, including visible word counts, repeated
+spans in reasoning and output, both order IDs and elapsed seconds per
+request. Cache reuse and batch scheduling can affect these times. This
+mode changes no benchmark prompts or server defaults.
+
 In the first control all eight long requests hit the 640-token cap, as did
 the three short writing prompts with no visible answer. The parallel lookup
 returned both IDs correctly in 255 tokens. The revised diagnostic allows

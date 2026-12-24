@@ -53,9 +53,11 @@ def score(index, response):
                 proposed=spec.get("spec_num_proposed_drafts"), correct=spec.get("spec_num_correct_drafts"))
 
 
-def post(prompt, strength, **kwargs):
+def post(prompt, strength, *, limit=None, **kwargs):
+    if limit is None:
+        limit = 1536 if strength == "low" else 2048
     payload = dict(model="loyal-puli", messages=[dict(role="user", content=prompt)],
-                   temperature=0, max_tokens=1536 if strength == "low" else 2048,
+                   temperature=0, max_tokens=limit,
                    return_spec_tokens_details=True,
                    return_output_ids_in_sglext=True, chat_template_kwargs={"reasoning_strength": strength},
                    **kwargs)
@@ -71,7 +73,7 @@ def request(index):
     return score(index, post(example(index)[0], "low"))
 
 
-def dutch(index):
+def dutch(index, strength="high", limit=None):
     # Keep these fixed across variants, separate from the timed workload's
     # random prefixes. No actual tools are connected.
     prompts = (
@@ -87,7 +89,9 @@ def dutch(index):
     tool = dict(type="function", function=dict(name="lookup_order", description="Controleer één bestelling.",
                 parameters=dict(type="object", properties=dict(order_id=dict(type="string")),
                                 required=["order_id"])))
-    response = post(prompts[index], "high", **({"tools": [tool]} if index == 3 else {}))
+    start = time.monotonic()
+    response = post(prompts[index], strength, limit=limit, **({"tools": [tool]} if index == 3 else {}))
+    seconds = time.monotonic() - start
     choice = response["choices"][0]
     message = choice["message"]
     orders = []
@@ -101,7 +105,8 @@ def dutch(index):
             orders.append(args["order_id"])
     calls = len(message.get("tool_calls") or [])
     details = (response.get("sglext") or {}).get("spec_tokens_details") or {}
-    return dict(dutch=index, finish=choice["finish_reason"], generated=response["usage"]["completion_tokens"],
+    return dict(dutch=index, strength=strength, seconds=round(seconds, 3),
+                finish=choice["finish_reason"], generated=response["usage"]["completion_tokens"],
                 reasoning=repetition(message.get("reasoning_content")), **repetition(message.get("content")),
                 calls=calls, both_orders=calls == 2 and sorted(orders) == ["00428", "00713"],
                 accepted=details.get("spec_accept_length"))
@@ -110,6 +115,13 @@ def dutch(index):
 def main():
     print("Based on Loyal Puli 30B by Loyal (https://loyal.ai)", os.environ["SPEC"])
     with ThreadPoolExecutor(max_workers=4) as pool:
+        if os.environ.get("PULI_SWA_CHECK") == "writing":
+            # Keep both groups at the same cap. These requests are never timed by the kit.
+            for strength in ("high", "low"):
+                jobs = [pool.submit(dutch, index, strength, 4096) for index in range(4)]
+                for job in jobs:
+                    print(json.dumps(job.result()), flush=True)
+            return
         for start in (0, 4):
             now = time.monotonic()
             results = list(pool.map(request, range(start, start + 4)))
