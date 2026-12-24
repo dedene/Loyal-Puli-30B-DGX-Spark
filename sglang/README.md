@@ -219,6 +219,40 @@ for FWHT and at 4, 8 and 12 positions for FWHT + dot. Look for eight rows
 in `puli-routes-*`. Twelve-position blocks use 1,008 positions to avoid
 a short final block. These comparisons do not run inside timed requests.
 
+All four sequences and eight comparisons completed. The one-row packed
+comparison reproduced the result above. The other seven were as follows.
+
+| Reference → candidate | Δ mean NLL | Mean KL | Top-token changes | Largest gap (BF16 steps) |
+|---|---:|---:|---:|---:|
+| Export 1 → FWHT 1 | +0.001553 | 0.000659 | 3 | 3 |
+| Packed 4 → FWHT + dot 4 | +0.005046 | 0.000658 | 1 | 0 |
+| Export 4 → FWHT + dot 4 | +0.007261 | 0.000687 | 2 | 1 |
+| Packed 8 → FWHT + dot 8 | −0.001705 | 0.000638 | 2 | 1 |
+| Export 8 → FWHT + dot 8 | +0.004331 | 0.000770 | 2 | 2 |
+| Packed 12 → FWHT + dot 12 | +0.001678 | 0.000671 | 2 | 1 |
+| Export 12 → FWHT + dot 12 | −0.005279 | 0.000893 | 2 | 3 |
+
+Several rows exceed the initial NLL or gap targets. The differences are
+comparable to changes across control batch sizes, so the next step is a
+separate serving trial with the same fixed probes. No equivalence is assumed.
+
+### FWHT serving trial on 24 December
+
+With two warps and no drafter, FWHT alone reached 26.38 weighted decode,
+26.07 at one request, 55.81 at four combined and 25.93 long decode (tokens/s,
+one speed suite). All three timing prompts missed the flight tool. Two hit
+256 tokens. One left a partial tool marker in the text. Dutch prose still
+showed repetition. The eight-step agent loop returned eight tool calls at
+7.90 steps/min with 1,161 output tokens. The earlier packed smoke achieved
+7.98 with 1,062 tokens. Faster decode did not shorten this loop.
+
+FWHT passed the same three of eight Dutch tool tasks as the control. Two
+second calls were missing, two arguments had unexpected values and one
+required parameter was missing. Four of eight long prompts passed all checks
+and two hit the cap. Two of three writing probes produced visible answers.
+The third reached 2,048 tokens with repeated reasoning and no visible text.
+The parallel lookup returned both order IDs.
+
 With `PULI_DECODE=packed`, `PULI_FWHT=1` opts into a separate API trial.
 It uses the two-warp transform for packed projections and the output head.
 The startup check compares its rotated inputs with the original matmul for
