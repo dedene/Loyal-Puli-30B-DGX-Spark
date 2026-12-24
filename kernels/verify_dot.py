@@ -33,7 +33,8 @@ def _dot(x, w, acc, RESIDUAL: tl.constexpr):
     return acc
 
 
-@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL", "BLOCK_M"])
+# Tune the narrow reference first and reuse its K tile for the wide trial.
+@triton.autotune(configs=_DOT_CONFIGS, key=["N", "K", "RESIDUAL"])
 @triton.jit
 def _project_dot_kernel(
     x_ptr,
