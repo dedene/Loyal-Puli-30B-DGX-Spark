@@ -6,7 +6,8 @@ import urllib.error
 import urllib.request
 
 URL = "http://127.0.0.1:" + os.environ.get("PORT", "8889") + "/v1"
-print("Based on Loyal Puli 30B by Loyal (https://loyal.ai), unpacked to BF16")
+decode = "packed decode with BF16 prefill" if os.environ.get("PULI_DECODE") == "packed" else "unpacked to BF16"
+print("Based on Loyal Puli 30B by Loyal (https://loyal.ai),", decode)
 
 
 def post(prompt, model="loyal-puli", **kwargs):
