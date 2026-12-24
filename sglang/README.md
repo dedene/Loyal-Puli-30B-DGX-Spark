@@ -288,8 +288,9 @@ prefill. Long decode excludes it. The prefill prompt had about 27k tokens.
 | 4 | None | 26.46 | 25.98 | 71.01 | 25.75 | 1359 | 7.78 |
 | 4 | Z Lab BF16, block 4 | 28.20 | 29.80 | 98.48 | 31.00 | 1324 | 8.45 |
 | 4 | Z Lab FP8, block 4 | 30.92 | 34.80 | 103.62 | 33.88 | 1327 | 10.86 |
+| 4 | Z Lab BF16, block 4, fused norm | 26.67 | 31.39 | 90.89 | 31.84 | 1338 | 9.45 |
 
-All three dot runs called tools on all eight agent steps. With the BF16 draft,
+All four dot runs called tools on all eight agent steps. With the BF16 draft and separate norms,
 the server captured 4, 8, 12 and 16 verification positions. Median accepted
 length including the anchor was 2.645 at one request below 8k tokens (60
 intervals), 2.95 at one request from 8k (18) and 2.54 at four requests (5).
@@ -343,9 +344,14 @@ Neither establishes a cache bug. Reject missing or truncated records.
 This optional diagnostic does not gate server health.
 
 Run `python3 tools/compare_traces.py FILE [FILE ...]` with the explicit
-trace paths. Positions start at one. With no draft, requesting scores
-changed the first recorded Dutch example at token 226. For comparisons
-involving that control, use scores only for splits before position 226.
+trace paths. Positions start at one. In the first isolated email test,
+both DFlash-4 precisions produced identical token IDs across 512 positions
+without scores. They also agreed with each other for 512 positions when
+requesting scores. Scoring changed both draft paths at token 159 and the
+no-draft path at token 226. The first unscored difference between drafting
+and no drafting came at 248, too late to interpret using those scores.
+All three follow-up Dutch tool tests scored 3/8. One short isolated match
+does not explain the earlier writing failures at the 2,048-token limit.
 
 ### Longer speculative blocks
 
@@ -388,6 +394,18 @@ Before graph capture, three real norms are checked at 1, 4, 8, 12, 16 and
 allows rounding differences and cannot establish full-model parity. Inspect
 `Puli fused norm ready`, then compare prefill, decode, tool calls, accepted
 tokens and long prompts against the same settings with fusion disabled.
+
+On the BF16 four-position trial, both startups passed the exact residual
+check with maximum relative L2 error 0.00277509 on normalized activations.
+Median accepted lengths were 2.49, 3.05 and 2.34 for short, long and
+four concurrent requests (64, 15 and 5 intervals). The agent generated
+1,051 tokens at 35.38 tokens/s excluding first tokens. Four of eight long
+checks passed and four hit the cap. The two order IDs were correct. Two
+of three writing probes returned visible text, one with 27 repeated
+ten-word spans out of 84. The third hit the cap with no visible text.
+Dutch tools scored 3/8 and all three speed prompts missed the flight.
+Leave fusion off for wider blocks given the lower weighted and four-request
+rates and twice as many capped long checks as the unfused BF16 trial.
 
 ### Long-context and Dutch checks
 
