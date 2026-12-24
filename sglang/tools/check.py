@@ -1,6 +1,9 @@
 """Check the loopback API before a benchmark, outside timed suites."""
+import hashlib
 import json
+import math
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -10,7 +13,7 @@ decode = "packed decode with BF16 prefill" if os.environ.get("PULI_DECODE") == "
 print("Based on Loyal Puli 30B by Loyal (https://loyal.ai),", decode)
 
 
-def post(prompt, model="loyal-puli", **kwargs):
+def post(prompt, model="loyal-puli", *, raw=False, **kwargs):
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
             "temperature": 0, "max_tokens": 256,
             "chat_template_kwargs": {"reasoning_strength": "low"}, **kwargs}
@@ -31,8 +34,47 @@ def post(prompt, model="loyal-puli", **kwargs):
         usage = response["usage"]
         print(f'{usage["prompt_tokens"]} in, {usage["completion_tokens"]} out, '
               f'{elapsed:.2f} s, {usage["completion_tokens"]/elapsed:.2f} output tok/s incl. prefill')
+        if raw:
+            return response
         assert response["choices"][0]["finish_reason"] != "length"
         return response["choices"][0]["message"]
+
+
+def token_trace(response, scores):
+    ids = response["sglext"]["output_ids"]
+    if not ids or len(ids) != response["usage"]["completion_tokens"]:
+        raise ValueError("Incomplete token IDs")
+    rows = [{"id": hashlib.sha256(str(i).encode()).hexdigest()[:16]} for i in ids]
+    if scores:
+        content = response["choices"][0]["logprobs"]["content"]
+        for row, item in zip(rows, content, strict=True):
+            def fingerprint(t):
+                return hashlib.sha256(bytes(t["bytes"])).hexdigest()[:16]
+
+            top = sorted(item["top_logprobs"], key=lambda t: -t["logprob"])
+            if len(top) < 2 or not all(math.isfinite(t["logprob"]) for t in top):
+                raise ValueError("Incomplete top logprobs")
+            row.update(chosen=fingerprint(item), top=[fingerprint(t) for t in top],
+                       gap=top[0]["logprob"] - top[1]["logprob"])
+    return rows
+
+
+def trace_writing():
+    # One synthetic writing prompt, isolated from other requests. Repeating
+    # it without scores checks whether logprob collection changes the path.
+    prompt = ("Schrijf in 180 woorden een mail aan een klant. De verhuis van zijn webshop wordt een week "
+              "uitgesteld omdat er nog fouten zitten in de voorraadgegevens. Leg uit wat er nu gebeurt.")
+    settings = {k: os.environ[k] for k in ("SPEC", "DRAFT_TOKENS", "PULI_DRAFT_FP8", "PULI_DOT_MIN_ROWS")}
+    with tempfile.NamedTemporaryFile(mode="w", prefix="puli-trace-", dir="/root/.cache", delete=False) as log:
+        print("Puli trace", log.name, flush=True)
+        json.dump({"credit": "Based on Loyal Puli 30B by Loyal (https://loyal.ai), " + decode,
+                   "settings": settings}, log)
+        print(file=log, flush=True)
+        for scores in (False, True):
+            options = {"logprobs": True, "top_logprobs": 5} if scores else {}
+            response = post(prompt, raw=True, max_tokens=512, return_output_ids_in_sglext=True,
+                            chat_template_kwargs={"reasoning_strength": "high"}, **options)
+            print(json.dumps({"scores": scores, "tokens": token_trace(response, scores)}), file=log, flush=True)
 
 
 try:
@@ -56,3 +98,8 @@ assert fn["name"] == "lookup_order" and json.loads(fn["arguments"]) == {"order_i
 print("Mock lookup OK")
 assert post("Give just the number. What is 11 + 12?", stream=True).strip() == "23"
 print("Stream OK")
+if os.environ.get("PULI_TRACE") == "1":
+    try:
+        trace_writing()
+    except (OSError, KeyError, TypeError, ValueError, AssertionError) as error:
+        print(f"Puli trace incomplete: {type(error).__name__}", flush=True)

@@ -304,6 +304,26 @@ The Dutch tool scores were 3/8 and 2/8 respectively. The extra failure
 used airport codes ATL and BOS where the scorer expected city names.
 These small samples cannot establish a change in accuracy.
 
+### Isolated writing diagnostic
+
+Use `CHECK_API=1 PULI_TRACE=1` for one fixed Dutch email prompt at high
+reasoning, temperature zero, 512 output tokens and no concurrent requests.
+The first request runs normally. The second asks for five log probabilities
+per token. Both use the same prompt, so the second may reuse cached input.
+The private `puli-trace-*` file in the kernel cache has a settings line
+and two JSON records. It stores fingerprints of token IDs, and for the
+second request, byte fingerprints of the chosen and highest-ranked tokens
+and the log probability gap between the top two. No text is recorded.
+
+Compare ID fingerprints within each run first. If the two paths diverge,
+the scored trace cannot explain the unscored tokens after that point.
+Then locate the first differing position across variants. Inspect both
+gaps and whether each choice appears among the other run's top two byte
+fingerprints. Distinct token IDs may decode to identical bytes. A small
+gap suggests rounding sensitivity. A large gap warrants investigation.
+Neither establishes a cache bug. Reject missing or truncated records.
+This optional diagnostic does not gate server health.
+
 ### Longer speculative blocks
 
 The pinned SGLang startup log reports a native draft block size of 16.
