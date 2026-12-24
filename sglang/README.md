@@ -276,6 +276,23 @@ based on the observed single-product error near 0.0026. It is separate
 from the full-model replay and quality checks. Check `Puli dot dispatch`
 in the metrics file before attributing a speed result to this path.
 
+### Optional residual fusion
+
+Set `PULI_FUSED_NORM=1` only with packed decode for an isolated trial.
+The default is off. This adapts the Muse Glimmer add + RMSNorm experiment
+to the pinned text stack. It changes both prompt processing and generation.
+The next normalization consumes the previous residual and the normalized
+branch output together. DFlash still receives the full layer input at
+each capture point. The first residual is a clone because the fused
+kernel updates both arguments in place.
+
+Before graph capture, three real norms are checked at 1, 4, 8, 12, 16 and
+64 rows. The BF16 residual sum must match exactly. A relative L2 error of
+0.005 or more on normalized activations stops startup. This local guard
+allows rounding differences and cannot establish full-model parity. Inspect
+`Puli fused norm ready`, then compare prefill, decode, tool calls, accepted
+tokens and long prompts against the same settings with fusion disabled.
+
 ### Long-context and Dutch checks
 
 For a long-context control, set `CHECK_API=1 PULI_SWA_CHECK=1`. Two consecutive

@@ -164,6 +164,9 @@ def replace(module, tensors, *names, kv=0, warm=False):
 def attach(model):
     if len(model.layers) != 52:
         raise ValueError("Expected the pinned Puli 30B target")
+    if os.environ.get("PULI_FUSED_NORM") == "1":
+        from patch_norm import check
+        check(model)
     scales = load_file(ROOT / "scales.st")
     transform(torch.device("cuda", torch.cuda.current_device()))
     for i, block in enumerate(model.layers):

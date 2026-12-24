@@ -4,6 +4,10 @@ echo "Based on Loyal Puli 30B by Loyal (https://loyal.ai), ${PULI_DECODE:-bf16} 
 model=/weights/4050012f-bf16
 [[ -f $model/COMPLETE ]] || exit 3
 srt=/sgl-workspace/sglang/python/sglang/srt
+if [[ ! ${PULI_FUSED_NORM:-0} =~ ^[01]$ || ( ${PULI_FUSED_NORM:-0} == 1 && ${PULI_DECODE:-bf16} != packed ) ]]; then
+    echo "PULI_FUSED_NORM must be 0 or 1 and requires packed decode when enabled" >&2
+    exit 2
+fi
 if [[ ! ${PULI_FWHT:-0} =~ ^[01]$ || ( ${PULI_FWHT:-0} == 1 && ${PULI_DECODE:-bf16} != packed ) ]]; then
     echo "PULI_FWHT must be 0 or 1 and requires packed decode when enabled" >&2
     exit 2
@@ -71,6 +75,9 @@ case ${PULI_DECODE:-bf16} in
             PYTHONPATH=/packed:/kernels python3 -u /kernels/check_batch.py --verify-block "$block" --warps "${PULI_WARPS:-2}"
         fi
         python3 /tools/patch_packed.py "$srt/models/muse_glimmer.py"
+        if [[ ${PULI_FUSED_NORM:-0} == 1 ]]; then
+            python3 /tools/patch_norm.py "$srt/models/muse_glimmer.py"
+        fi
         ;;
     bf16) ;;
     *) echo "Invalid PULI_DECODE" >&2; exit 2 ;;
@@ -114,6 +121,7 @@ if [[ ${PULI_PROFILE:-0} != 0 ]]; then
     # server counters and graph sizes, excluding prompts and completions.
     # Graph capture's progress bar can precede a size marker on the same line.
     counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights|^Window diagnostic (start|end).*|Puli dot dispatch: [0-9]+ rows|Puli experimental FWHT enabled'
+    counters+='|Puli fused norm ready, max rel_l2=[0-9.e+-]+'
     exec > >(tee >(grep --line-buffered -oE "$counters" > "$stats")) 2>&1
 fi
 exec python3 -m sglang.launch_server "${args[@]}"
