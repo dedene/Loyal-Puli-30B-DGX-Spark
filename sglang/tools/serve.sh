@@ -8,6 +8,14 @@ if [[ ! ${PULI_FWHT:-0} =~ ^[01]$ || ( ${PULI_FWHT:-0} == 1 && ${PULI_DECODE:-bf
     echo "PULI_FWHT must be 0 or 1 and requires packed decode when enabled" >&2
     exit 2
 fi
+if [[ ${PULI_DOT_MIN_ROWS:-0} != 0 ]]; then
+    if [[ ${PULI_FWHT:-0} != 1 || ${PULI_WARPS:-2} != 2 || ! $PULI_DOT_MIN_ROWS =~ ^[48]$ ||
+          ( $SPEC == none && $PULI_DOT_MIN_ROWS != 4 ) ||
+          ( $SPEC != none && ( $SPEC != dflash || $DRAFT_TOKENS != 4 ) ) ]]; then
+        echo "Dot trial needs FWHT, two warps and either plain decode at 4 rows or DFlash-4 at 4 or 8 rows" >&2
+        exit 2
+    fi
+fi
 case ${PULI_DECODE:-bf16} in
     packed)
         if [[ $PARALLEL != 4 || ( $SPEC != none && ( $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[234]$ ) ) ]]; then
@@ -105,7 +113,7 @@ if [[ ${PULI_PROFILE:-0} != 0 ]]; then
     # Compose replaces this container at the next setting. Retain only
     # server counters and graph sizes, excluding prompts and completions.
     # Graph capture's progress bar can precede a size marker on the same line.
-    counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights|^Window diagnostic (start|end).*'
+    counters='^\[[^]]+\] Decode batch, #running-req:.*|Puli packed target verification: [0-9]+ rows|Puli FP8 draft: [0-9]+ FP8 weights|^Window diagnostic (start|end).*|Puli dot dispatch: [0-9]+ rows|Puli experimental FWHT enabled'
     exec > >(tee >(grep --line-buffered -oE "$counters" > "$stats")) 2>&1
 fi
 exec python3 -m sglang.launch_server "${args[@]}"

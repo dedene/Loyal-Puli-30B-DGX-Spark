@@ -101,8 +101,8 @@ weights at the same block size. The final norm runs one position at a time
 to match the CLI. The replay checks the last position exactly both before
 and after normalization.
 Positive delta NLL means worse predictions. KL, top-token flips and the
-largest reference logit gap at a flip help distinguish near ties. Neither
-candidate serves API requests. A failed or incomplete replay gives no
+largest reference logit gap at a flip help distinguish near ties. These
+offline checks do not change the API. A failed or incomplete replay gives no
 quality clearance even if the speed control succeeds.
 
 ### Measurements on 23 December 2026
@@ -225,6 +225,23 @@ The startup check compares its rotated inputs with the original matmul for
 all six layer-zero matrices and the head, requiring relative L2 below 0.0002.
 This is a numerical sanity check. The default remains `PULI_FWHT=0`.
 
+The separate Tensor Core experiment is disabled by default
+(`PULI_DOT_MIN_ROWS=0`). It requires FWHT, two warps and packed decode.
+With a threshold of 4, the four-request decode graph can use the single
+BF16 product. For DFlash with a block size of four, a threshold of 8
+restricts it to the 8, 12 and 16-row verification graphs. A threshold
+of 4 also includes the single-request verification graph. Neither setting
+selects dot based on prompt length. One to three rows retain the existing
+matrix products. The rotation still changes with FWHT enabled.
+
+The target process warms up the six first-layer projections and head
+before CUDA graph capture. It requires identical prefixes across enabled
+row counts and relative L2 below 0.004 against the packed projection
+on the same rotated inputs. This guards against broken kernels at startup,
+based on the observed single-product error near 0.0026. It is separate
+from the full-model replay and quality checks. Check `Puli dot dispatch`
+in the metrics file before attributing a speed result to this path.
+
 ### Long-context and Dutch checks
 
 For a long-context control, set `CHECK_API=1 PULI_SWA_CHECK=1`. Two consecutive
@@ -284,8 +301,8 @@ times plus one head. Rotation and concatenation are included and also timed
 separately. The estimate excludes attention, sampling and the draft model.
 The experimental Tensor Core kernels in
 `kernels/verify_dot.py` round weight tiles to BF16 and report deviations from
-both single-token and expanded BF16 references. They are never used to serve
-requests. Compare the speed results at one and four streams, accepted length
+both single-token and expanded BF16 references. Compare the speed results
+at one and four streams, accepted length
 and tool-call behavior before selecting a setting for a new smoke run.
 
 ## Earlier BF16 trials on 23 December 2026
