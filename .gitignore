@@ -1,3 +1,8 @@
 .env
+.env.local
+*.safetensors
+*.part
+*.eval
+*.log
 __pycache__/
 *.pyc

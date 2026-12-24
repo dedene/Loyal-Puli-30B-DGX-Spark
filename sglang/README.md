@@ -20,13 +20,44 @@ Run `bash tools/draft.sh` from this directory to fetch and verify
 (5.54 GB). The four positions in each verification block include the anchor
 and three guesses. Set `SPEC=none` for plain BF16 decoding.
 
-## Run on an idle Spark
+## Four-slot packed DFlash-2
+
+On an idle Spark, run these commands from the repository root. Read the
+[model license and usage policy](../README.md#try-it) before downloading.
+
+```sh
+bash tools/download.sh
+cd sglang
+bash tools/draft.sh
+docker compose --env-file packed-dflash.env up -d --wait
+```
+
+The [preset](packed-dflash.env) uses the office run's engine settings on
+the standalone port 8889. Exported shell variables take precedence, so check
+`docker compose --env-file packed-dflash.env config` if you have run other trials.
+Startup checks the API, including streaming, model attribution and a mock order
+lookup. The benchmark client enables thinking and sets temperature to zero.
+The model template defaults to high reasoning.
+
+```sh
+curl -fsS http://127.0.0.1:8889/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"loyal-puli","messages":[{"role":"user","content":"What is 17 + 25?"}],"temperature":0,"max_tokens":512,"chat_template_kwargs":{"enable_thinking":true}}'
+docker compose --env-file packed-dflash.env stop
+```
+
+The target uses BF16 prefill, packed decode and Tensor Core verification from
+four rows. The rotation and matrix products change rounding. Only the draft
+model uses FP8. See the [smoke results](#four-position-fp8-smoke-measurements-on-24-december)
+for throughput, repetition and tool-use limitations.
+
+## Packed decode without a draft model
 
 From this directory, with no other model in GPU memory:
 
 ```sh
 PULI_DECODE=packed SPEC=none PARALLEL=4 docker compose up -d --wait --force-recreate
-python3 tools/check.py
+PULI_DECODE=packed python3 tools/check.py
 docker compose stop
 ```
 

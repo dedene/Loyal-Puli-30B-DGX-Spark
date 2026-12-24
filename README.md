@@ -8,6 +8,12 @@ and Transformers environment. Each invocation loads the model once, works offlin
 The CLI has no HTTP listener or real tool execution. For the local benchmark API
 see [SGLang with packed decode and BF16 prefill](sglang/README.md).
 
+For four concurrent requests, use the [packed DFlash-2 preset](sglang/README.md#four-slot-packed-dflash-2).
+It includes the GB10 verification kernels and uses FP8 only for the draft model.
+The model weights and benchmark datasets are separate downloads.
+Keep tool calls in a simulator. During evaluation the model followed instructions
+embedded in untrusted content and forwarded simulated inbox data.
+
 ## Try it
 
 On an arm64 Spark with Docker Compose and NVIDIA GPU support, download the pinned
