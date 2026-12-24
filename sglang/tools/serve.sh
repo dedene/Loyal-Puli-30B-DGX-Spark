@@ -42,6 +42,13 @@ case ${PULI_DECODE:-bf16} in
                 echo "Offline calibration failed" | tee -a "$log" >&2
             fi
         fi
+        if [[ ${PULI_PROFILE:-0} == tiles ]]; then
+            log=$(mktemp /root/.cache/puli-tiles-XXXXXXXX)
+            echo "Saving offline Tensor Core tile timings in $log"
+            if ! PYTHONPATH=/packed:/kernels:/tools python3 -u /kernels/verify_dot.py --tiles 2>&1 | tee "$log"; then
+                echo "Offline tile profile incomplete" | tee -a "$log" >&2
+            fi
+        fi
         if [[ ${PULI_PROFILE:-0} == rotation ]]; then
             log=$(mktemp /root/.cache/puli-rotation-XXXXXXXX)
             echo "Saving offline rotation timings in $log"

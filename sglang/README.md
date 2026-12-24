@@ -341,6 +341,14 @@ and the head) and all four dispatch sizes. This checks the wider kernel
 against the existing dot math on a sample. Check acceptance, agent steps,
 long prompts and Dutch tools separately before selecting a block size.
 
+Use `PULI_PROFILE=tiles` to run a separate CUDA graph sweep before the
+server starts. The `puli-tiles-*` log compares the usual autotuned MLP up,
+MLP down and output head with alternate widths at 2, 4 and 8 warps.
+Require all 12 controls and 108 candidates or resource skips. Only consider
+rows marked `exact=True`. This checks one synthetic input per shape and
+leaves the server's tuning choices alone. Remeasure promising candidates
+in the full server before drawing throughput conclusions.
+
 ### Optional residual fusion
 
 Set `PULI_FUSED_NORM=1` only with packed decode for an isolated trial.

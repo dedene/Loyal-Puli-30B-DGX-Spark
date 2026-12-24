@@ -8,6 +8,8 @@ single-token packed_ops._mv (no bit-exactness claimed).
 
 from __future__ import annotations
 
+import sys
+
 import torch
 import triton
 import triton.language as tl
@@ -211,6 +213,44 @@ def _metrics(actual: torch.Tensor, ref: torch.Tensor) -> str:
     return f"rel_l2={rel_l2:.3e} max_abs={max_abs:.4g} exact={exact:.4f}"
 
 
+def trial_tiles(name, weights, k, is_head):
+    """Time isolated alternatives without mutating the serving autotuner."""
+    from profile_verify import graph_us
+
+    n = weights[1].size(0)
+    kernel = _head_dot_kernel if is_head else _project_dot_kernel
+    fn = head if is_head else project
+    for m in (4, 16, 24, 32):
+        x = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
+        base, ref = graph_us(lambda: fn(x, *weights))
+        if not torch.isfinite(ref).all():
+            raise RuntimeError(f"Nonfinite {name} reference")
+        # Preserve the selected K width to keep nibble accumulation order.
+        cfg = kernel.best_config
+        bk = cfg.kwargs["BLOCK_K"]
+        bm = 16 if m <= 16 else 32
+        print(f"control {name} M={m} Ktile={bk} Ntile={cfg.kwargs['BLOCK_N']} "
+              f"warps={cfg.num_warps} stages={cfg.num_stages} us={base:.2f}")
+        y = torch.empty_like(ref)
+        for bn in ((32, 64, 128) if is_head else (16, 32, 64)):
+            for warps in (2, 4, 8):
+                def run():
+                    kernel.fn[(triton.cdiv(n, bn),)](
+                        x, *weights, y, m, n, k, False, bm, bn, bk,
+                        num_warps=warps, num_stages=2,
+                    )
+                    return y
+
+                y.fill_(float("nan"))
+                try:
+                    elapsed, out = graph_us(run)
+                except triton.runtime.errors.OutOfResources:
+                    print(f"skip {name} M={m} Ntile={bn} warps={warps} resource limit")
+                    continue
+                print(f"candidate {name} M={m} Ntile={bn} warps={warps} "
+                      f"us={elapsed:.2f} exact={torch.equal(out, ref)}")
+
+
 def _bench_one(name: str, matrix, fn, packed_bytes: int, is_head: bool) -> None:
     import packed_ops
     from verify import median_us
@@ -257,15 +297,21 @@ def main() -> None:
 
     scales = chat.load_file(chat.here / "scales.st")
     layer0 = chat.layer(0, scales, "cuda")
+    sweep = sys.argv[1:] == ["--tiles"]
     for name in ("mlp.up_proj", "mlp.down_proj"):
         mat = chat.Matrix(layer0, name + ".weight")
         n, k = mat.s.shape[0], mat.d.numel()
         grouped = pack(mat.q, (n, k))
+        if sweep:
+            trial_tiles(name, (grouped, mat.s, mat.g, mat.r), k, False)
+            continue
         nbytes = sum(t.nbytes for t in (grouped, mat.s, mat.g, mat.r))
         _bench_one(name, mat, lambda x, q=grouped, m=mat: project(x, q, m.s, m.g, m.r), nbytes, False)
 
     head_tensors = chat.load_file(chat.here / "head.st", device="cuda")
     head_mat = chat.Matrix(head_tensors, "lm_head.weight")
+    if sweep:
+        return trial_tiles("lm_head", (head_mat.q, head_mat.s), head_mat.d.numel(), True)
     head_bytes = head_mat.q.nbytes + head_mat.s.nbytes
     _bench_one(
         "lm_head",
@@ -277,4 +323,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--tiles"]:
+        with torch.cuda.stream(torch.cuda.Stream()):
+            main()
+    else:
+        main()
