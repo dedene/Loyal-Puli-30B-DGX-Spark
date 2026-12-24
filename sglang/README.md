@@ -310,6 +310,12 @@ draft KV materialization. The same four graphs ran, with median accepted
 lengths of 2.575, 2.98 and 2.48 respectively (60, 15 and 5 intervals).
 Agent replies totaled 991 tokens against 1,238 with BF16 drafting.
 The speedup in steps/min includes this change in response length.
+Across the eight steps, FP8 spent 18.62 s waiting for first tokens and
+24.81 s generating the rest, compared with 17.91 s and 37.93 s for BF16.
+Excluding the first token of each response gives 39.63 and 32.43 tokens/s
+respectively. Both draft precisions produced the same tool names and
+arguments in all eight Dutch cases. Two passed, two omitted a second
+call and four failed argument checks.
 FP8 passed four long probes, hit two caps and returned both order IDs.
 All three fixed writing probes hit the cap. Two produced no visible
 answer and one repeated 645 of 728 ten-word spans. Two of three Dutch
@@ -335,6 +341,11 @@ fingerprints. Distinct token IDs may decode to identical bytes. A small
 gap suggests rounding sensitivity. A large gap warrants investigation.
 Neither establishes a cache bug. Reject missing or truncated records.
 This optional diagnostic does not gate server health.
+
+Run `python3 tools/compare_traces.py FILE [FILE ...]` with the explicit
+trace paths. Positions start at one. With no draft, requesting scores
+changed the first recorded Dutch example at token 226. For comparisons
+involving that control, use scores only for splits before position 226.
 
 ### Longer speculative blocks
 
