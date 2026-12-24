@@ -430,6 +430,41 @@ Each launch must agree exactly with the corresponding ordinary dot
 output on the startup input. Compare against the same block size and
 draft precision with the flag off before attributing any end-to-end gain.
 
+### Eight-position wide MLP results
+
+On 24 December all four server starts passed seven dot and six MLP
+checks and dispatched 8, 16, 24 and 32 rows. The FP8 runs converted
+2,555,904,000 assistant weights. The target stayed the same. Each row
+below comes from one high-reasoning speed suite and one agent loop.
+Rates are tokens/s apart from the final two columns.
+
+| Draft | Weighted decode | One request | Four combined | Long decode | Prefill at 27k | Steps/min | Agent output tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BF16 | 33.56 | 32.50 | 81.87 | 45.90 | 1344 | 12.97 | 946 |
+| FP8 | 37.22 | 41.55 | 88.24 | 41.65 | 1305 | 12.06 | 1061 |
+
+With BF16 drafting, four-request throughput rose from 67.34 to 81.87
+tokens/s. One request never activates the wider tile. The observed
+single-request variation therefore cannot be attributed to this change.
+Median accepted lengths including the anchor for one short, one long
+and four concurrent requests were 3.145, 4.40 and 2.88 with BF16
+(52, 8 and 4 intervals) and 3.08, 3.715 and 2.75 with FP8 (51, 12 and 3).
+
+Both runs called tools on all eight agent steps, returned both lookup IDs
+and passed 3/8 Dutch tool cases. Both missed all three flight calls.
+Long recall passed 4/8 with BF16 and 3/8 with FP8, with two caps each.
+Neither run matched any of the eight long output hashes from the ordinary
+eight-position BF16 run. The startup checks cover only their test inputs.
+All three fixed writing requests hit 2,048 tokens without visible text in
+both runs. The five concurrency prompts also exhausted their 512-token
+allowances with no visible code.
+
+For the four-slot smoke test, use the four-position FP8 assistant with
+FWHT and dot from four rows. It had the highest measured four-request
+throughput (103.62 tokens/s) and stays within the 16-row verification
+kernel. The full smoke test and longer writing probes check whether
+that throughput translates into usable answers.
+
 ### Optional residual fusion
 
 Set `PULI_FUSED_NORM=1` only with packed decode for an isolated trial.
