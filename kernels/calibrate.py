@@ -1,6 +1,7 @@
 """Compare offline candidates with the packed path and unpack.py export."""
 from collections import defaultdict
 from pathlib import Path
+import sys
 
 import torch
 import chat
@@ -67,6 +68,24 @@ def summarize(results):
               f"max_gap={gap.max():.7g} max_gap_ulp={ulps.max():.5g} flips={int(flips.sum())}")
 
 
+def routing_checks(model, head, tokenizer):
+    """Check proposed dispatch boundaries before enabling any dot path."""
+    results = defaultdict(list)
+    for index, ids in enumerate(sequences(tokenizer)):
+        for rows in (1, 4, 8, 12):
+            # Do not silently use a 4-row tail in a 12-row experiment.
+            n = ((ids.size(1) - 1) // rows) * rows
+            sample = ids[:, :n + 1]
+            labels = sample[0, 1:]
+            mode = "fwht" if rows == 1 else "fwht_dot"
+            candidate = replay(model, head, sample, rows, mode)
+            for name in ("packed", "export"):
+                ref = replay(model, head, sample, rows, name)
+                results[f"{name}{rows}", f"{mode}{rows}"].append(compare(ref, candidate, labels))
+        print(f"routing sequence {index+1}/4 complete")
+    summarize(results)
+
+
 @torch.inference_mode()
 def main():
     torch.manual_seed(234)
@@ -75,6 +94,8 @@ def main():
     model, head = chat.load()
     attach_export(model, head)
     tokenizer = chat.AutoTokenizer.from_pretrained(chat.here, local_files_only=True)
+    if sys.argv[1:] == ["--routes"]:
+        return routing_checks(model, head, tokenizer)
     results = defaultdict(list)
     for index, ids in enumerate(sequences(tokenizer)):
         labels = ids[0, 1:]

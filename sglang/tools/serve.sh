@@ -4,6 +4,10 @@ echo "Based on Loyal Puli 30B by Loyal (https://loyal.ai), ${PULI_DECODE:-bf16} 
 model=/weights/4050012f-bf16
 [[ -f $model/COMPLETE ]] || exit 3
 srt=/sgl-workspace/sglang/python/sglang/srt
+if [[ ! ${PULI_FWHT:-0} =~ ^[01]$ || ( ${PULI_FWHT:-0} == 1 && ${PULI_DECODE:-bf16} != packed ) ]]; then
+    echo "PULI_FWHT must be 0 or 1 and requires packed decode when enabled" >&2
+    exit 2
+fi
 case ${PULI_DECODE:-bf16} in
     packed)
         if [[ $PARALLEL != 4 || ( $SPEC != none && ( $SPEC != dflash || ! $DRAFT_TOKENS =~ ^[234]$ ) ) ]]; then
@@ -15,10 +19,12 @@ case ${PULI_DECODE:-bf16} in
             echo '653cf2ffb831cb5c1bd9e1bedd394858b1ea7921a18c129bcb04260bf06a5f16  SHA256SUMS' | sha256sum -c -
             sha256sum --quiet -c SHA256SUMS
         )
-        if [[ ${PULI_PROFILE:-0} == calibrate ]]; then
-            log=$(mktemp /root/.cache/puli-calibrate-XXXXXXXX)
+        if [[ ${PULI_PROFILE:-0} == calibrate || ${PULI_PROFILE:-0} == routes ]]; then
+            log=$(mktemp "/root/.cache/puli-${PULI_PROFILE}-XXXXXXXX")
+            options=()
+            if [[ $PULI_PROFILE == routes ]]; then options+=(--routes); fi
             echo "Saving offline reference comparisons in $log"
-            if ! PYTHONPATH=/packed:/kernels python3 -u /kernels/calibrate.py 2>&1 | tee "$log"; then
+            if ! PYTHONPATH=/packed:/kernels python3 -u /kernels/calibrate.py "${options[@]}" 2>&1 | tee "$log"; then
                 echo "Offline calibration failed" | tee -a "$log" >&2
             fi
         fi
@@ -38,7 +44,7 @@ case ${PULI_DECODE:-bf16} in
                 echo "Offline replay failed" | tee -a "$log" >&2
             fi
         fi
-        if [[ $SPEC == dflash || ${PULI_WARPS:-2} != 2 || ${PULI_PROFILE:-0} == 1 ]]; then
+        if [[ $SPEC == dflash || ${PULI_WARPS:-2} != 2 || ${PULI_PROFILE:-0} == 1 || ${PULI_FWHT:-0} == 1 ]]; then
             block=1
             if [[ $SPEC == dflash ]]; then block=$DRAFT_TOKENS; fi
             if [[ ${PULI_PROFILE:-0} == 1 ]]; then

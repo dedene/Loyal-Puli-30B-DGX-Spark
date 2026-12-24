@@ -13,6 +13,7 @@ from batch import project
 
 ROOT = Path("/packed")
 WARPS = int(os.environ.get("PULI_WARPS", "2"))
+FWHT = os.environ.get("PULI_FWHT") == "1"
 VERIFY_ROWS = ContextVar("puli_verify_rows", default=0)
 
 
@@ -64,6 +65,26 @@ def rot(x):
     return (x.reshape(-1, 512) @ transform(x.device)).view_as(x)
 
 
+def rotate(x, d):
+    if FWHT:
+        from profile_rotation import fused
+        return fused(x.contiguous(), d, 2)
+    return rot(x * d).bfloat16()
+
+
+@torch.no_grad()
+def check_rotation(d):
+    # Compile before graph capture. No global RNG changes during model load.
+    x = torch.arange(16 * d.numel(), device=d.device, dtype=torch.float32)
+    x = (x * 0.017).sin().view(16, -1).bfloat16()
+    for rows in (1, 2, 3, 4, 8, 12, 16):
+        ref = rot(x[:rows] * d).bfloat16().float()
+        y = rotate(x[:rows], d).float()
+        error = (ref - y).norm() / ref.norm()
+        if not error.item() < 0.0002:
+            raise RuntimeError(f"FWHT error for {rows} rows: {error.item()}")
+
+
 def packed(tensors, name):
     key = name + ".weight."
     q, d, s, g, r = (tensors[key + part] for part in ("q", "d", "s", "g", "r"))
@@ -73,7 +94,7 @@ def packed(tensors, name):
     grouped = trit_gemv.pack(q, (n, k))
 
     def apply(x):
-        z = rot(x * d).bfloat16()
+        z = rotate(x, d)
         if z.size(0) == 1:
             return trit_gemv.linear(z, grouped, s, g, r)
         return project(z, grouped, s, g, r, warps=WARPS)
@@ -109,6 +130,10 @@ def attach(model):
         tensors = load_file(ROOT / f"layer-{i:02}.st", device="cuda")
         tensors.update({k.split(".", 1)[1]: v.cuda() for k, v in scales.items()
                         if k.startswith(f"{i}.")})
+        if FWHT and i == 0:
+            for name in ("self_attn.q_proj", "self_attn.gate_proj", "self_attn.o_proj",
+                         "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+                check_rotation(tensors[name + ".weight.d"])
         a = block.self_attn
         replace(a.qkv_proj, tensors, "self_attn.q_proj", kv=2 * a.kv_size)
         replace(a.output_gate_proj, tensors, "self_attn.gate_proj")
@@ -124,6 +149,9 @@ def attach_head(target):
 
     weights = load_file(ROOT / "head.st", device="cuda")
     q, d, s = (weights["lm_head.weight." + key] for key in ("q", "d", "s"))
+    if FWHT:
+        check_rotation(d)
+        print("Puli experimental FWHT enabled for packed projections and head", flush=True)
     original = target.logits_processor._compute_lm_head
     if target.lm_head.weight.shape[0] < q.shape[0]:
         raise ValueError("Incompatible SGLang vocabulary")
@@ -132,7 +160,7 @@ def attach_head(target):
         count = hidden_states.shape[0]
         if embedding_bias is not None or lm_head is not target.lm_head or not use_packed(count):
             return original(hidden_states, lm_head, embedding_bias, out=out)
-        x = rot(hidden_states.bfloat16() * d).bfloat16()
+        x = rotate(hidden_states.bfloat16(), d)
         result = head(x, q, s)
         padding = lm_head.weight.shape[0] - q.shape[0]
         if padding:

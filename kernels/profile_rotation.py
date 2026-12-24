@@ -1,4 +1,4 @@
-"""Offline only. Compare fused FWHT to the API's FP32 matmul and BF16 cast."""
+"""Fused FWHT and an offline comparison with FP32 matmul and BF16 cast."""
 import torch
 import triton
 import triton.language as tl

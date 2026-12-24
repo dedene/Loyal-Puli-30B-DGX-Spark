@@ -180,7 +180,8 @@ do not establish equivalence for tool calls or long-form generation.
 Set `PULI_PROFILE=rotation` to time the six layer-zero rotations together
 before the offline replay and startup. The experimental fused Walsh-Hadamard transform changes the
 order of FP32 additions. The `puli-rotation-*` log compares its BF16 outputs
-and CUDA graph time to the current implementation. It never serves requests.
+and CUDA graph time to the current implementation. Profiling by itself does
+not enable the fused transform for requests.
 With two warps the six rotations took 8.23, 8.25 and 10.29 µs at 1, 4 and
 16 rows. The original implementation took 55.42, 70.43 and 131.22 µs.
 Between 99.97% and 99.98% of the BF16 outputs matched exactly.
@@ -194,6 +195,37 @@ The results include the gap in units of BF16 spacing at the winning logit.
 combines them and `head` changes only the output projection. This run uses
 the updated Tensor Core kernel that shares each scale across its column tile.
 Require all four sequences and 20 comparison rows before interpreting it.
+
+### Calibration results and opt-in trials on 24 December
+
+Results over 1,024 fixed next-token positions per pair. All rows use the
+same four synthetic sequences. The BF16 export is the output of Loyal's
+unpacker. The CLI attention loop and tokenizer are shared across the tests.
+
+| Reference → candidate | Δ mean NLL | Mean KL | Top-token changes | Largest gap (BF16 steps) |
+|---|---:|---:|---:|---:|
+| Packed 1 → export 1 | +0.010649 | 0.000654 | 1 | 1 |
+| Packed 1 → packed 4 | +0.010827 | 0.000646 | 2 | 1 |
+| Packed 1 → FWHT 1 | +0.012203 | 0.000929 | 2 | 4 |
+| Packed 4 → FWHT 4 | −0.002361 | 0.000668 | 3 | 1 |
+| Packed 16 → FWHT + dot 16 | −0.000744 | 0.000333 | 0 | 0 |
+| Export 16 → FWHT + dot 16 | +0.000026 | 0.000708 | 0 | 0 |
+
+Agreement at 16 positions does not establish accuracy at smaller sizes.
+The single-position FWHT changed two winners and had a larger maximum
+gap than the controls. Use `PULI_PROFILE=routes PULI_START_PERIOD=30m`
+for a follow-up offline comparison against both references at one position
+for FWHT and at 4, 8 and 12 positions for FWHT + dot. Look for eight rows
+in `puli-routes-*`. Twelve-position blocks use 1,008 positions to avoid
+a short final block. These comparisons do not run inside timed requests.
+
+With `PULI_DECODE=packed`, `PULI_FWHT=1` opts into a separate API trial.
+It uses the two-warp transform for packed projections and the output head.
+The startup check compares its rotated inputs with the original matmul for
+all six layer-zero matrices and the head, requiring relative L2 below 0.0002.
+This is a numerical sanity check. The default remains `PULI_FWHT=0`.
+
+### Long-context and Dutch checks
 
 For a long-context control, set `CHECK_API=1 PULI_SWA_CHECK=1`. Two consecutive
 batches of four distinct Dutch prompts run before timing at low reasoning.
@@ -218,6 +250,13 @@ the three short writing prompts with no visible answer. The parallel lookup
 returned both IDs correctly in 255 tokens. The revised diagnostic allows
 1,536 tokens for the long prompts and 2,048 for the high-reasoning prompts.
 It counts repetition separately in reasoning and in the visible response.
+
+Without FWHT, the revised control returned six complete responses to eight
+long prompts. Four passed all three field checks, one missed the location
+and one had an incorrect list. Two hit the limit. Two of three writing
+prompts produced visible answers and the parallel lookup passed. Separately,
+three of eight Dutch tool tasks passed. Two missed a second call and three
+failed argument checks. These small samples are for comparing variants.
 
 ### Projection measurements
 
